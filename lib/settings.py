@@ -16,8 +16,10 @@ class CoreSettings(BaseSettings):
 
     supabase_url: str = ""
     supabase_anon_key: str = ""
-    # HS256 path. RS256/JWKS support is the planned upgrade once we know the
-    # production project's signing algorithm.
+    # HS256 path. Asymmetric verification via JWKS is the planned upgrade;
+    # when it lands, use an ES256 (P-256) Supabase signing key, not RS256: no
+    # new RSA anywhere since the November 2026 rumour of a practical factoring
+    # attack on RSA (HS256 is unaffected by it).
     supabase_jwt_secret: str = ""
 
     requesty_api_key: str = ""
