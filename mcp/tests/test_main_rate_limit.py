@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 from lib import db, embeddings
+from lib import rate_limit as lib_rate_limit
 
 import rate_limit
 import settings as settings_module
@@ -252,7 +253,7 @@ async def test_window_reset_via_monkeypatched_clock(
     monkeypatch.setattr(settings_module.settings, "mcp_rate_limit_disabled", False)
 
     box = [1_000.0]
-    monkeypatch.setattr(rate_limit.time, "monotonic", lambda: box[0])
+    monkeypatch.setattr(lib_rate_limit.time, "monotonic", lambda: box[0])
 
     from main import app
 
@@ -391,7 +392,6 @@ async def test_with_rate_limit_buffers_multi_chunk_body() -> None:
     """Body chunks split across multiple http.request events are reassembled."""
     from auth import current_user_id
     from main import with_rate_limit
-    from rate_limit import RateLimiter
 
     chunks = [
         b'{"jsonrpc":"2.0","id":1,"method":"tools/call",',
@@ -411,7 +411,7 @@ async def test_with_rate_limit_buffers_multi_chunk_body() -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
-    limiter = RateLimiter(global_per_min=10, per_tool={}, disabled=False)
+    limiter = lib_rate_limit.RateLimiter(global_per_min=10, per_tool={}, disabled=False)
     app = with_rate_limit(inner_app, limiter=limiter)
 
     queue: list[dict[str, Any]] = [

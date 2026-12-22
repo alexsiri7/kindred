@@ -37,9 +37,9 @@ const sampleEntry = {
   ],
 }
 
-function renderDetail() {
+function renderDetail(path = '/app/entries/e1') {
   return render(
-    <MemoryRouter initialEntries={['/app/entries/e1']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/app/entries/:id" element={<EntryDetail />} />
       </Routes>
@@ -48,6 +48,14 @@ function renderDetail() {
 }
 
 describe('EntryDetail', () => {
+  it('does not let a crafted link reach another endpoint', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce(sampleEntry)
+    renderDetail('/app/entries/..%2Fexport')
+    await waitFor(() =>
+      expect(vi.mocked(api.get)).toHaveBeenLastCalledWith('/entries/%252E%252E%252Fexport'),
+    )
+  })
+
   it('renders the entry header with the spec class names', async () => {
     vi.mocked(api.get).mockResolvedValueOnce(sampleEntry)
     renderDetail()

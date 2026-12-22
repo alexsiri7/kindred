@@ -49,9 +49,9 @@ const samplePattern = {
   ],
 }
 
-function renderDetail() {
+function renderDetail(path = '/app/patterns/p1') {
   return render(
-    <MemoryRouter initialEntries={['/app/patterns/p1']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/app/patterns/:id" element={<PatternDetail />} />
       </Routes>
@@ -60,6 +60,14 @@ function renderDetail() {
 }
 
 describe('PatternDetail', () => {
+  it('does not let a crafted link reach another endpoint', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce(samplePattern)
+    renderDetail('/app/patterns/..%2Fexport')
+    await waitFor(() =>
+      expect(vi.mocked(api.get)).toHaveBeenLastCalledWith('/patterns/%252E%252E%252Fexport'),
+    )
+  })
+
   it('renders the pattern header with the spec class names', async () => {
     vi.mocked(api.get).mockResolvedValueOnce(samplePattern)
     renderDetail()

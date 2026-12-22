@@ -137,6 +137,7 @@ async def test_correctable_mistakes_stay_readable(
     assert "provide exactly one of" in await _error_text("get_entry", {})
     monkeypatch.setattr(db, "get_entry_by_date", lambda *args: None)
     assert "entry not found" in await _error_text("get_entry", {"date": "2026-05-01"})
+    assert "between 0 and 50" in await _error_text("list_recent_entries", {"limit": 51})
     sentry_sdk.flush()
 
     assert sent.events == []
@@ -146,7 +147,6 @@ async def test_correctable_mistakes_stay_readable(
     ("code", "tool", "arguments", "hint"),
     [
         ("22007", "get_entry", {"date": "last tuesday"}, "YYYY-MM-DD"),
-        ("22003", "list_recent_entries", {"limit": 2**63}, "limit"),
         ("22009", "list_patterns", {"active_since": "2026-01-01T00:00:00+99:00"}, "YYYY-MM-DD"),
         ("22P05", "update_entry", {"id": USER_ID, "mood": "\x00"}, "NUL"),
     ],

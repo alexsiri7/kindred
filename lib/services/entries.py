@@ -12,6 +12,14 @@ from typing import Any
 from lib import db, embeddings
 from lib.errors import InvalidInputError, NotFoundError
 
+MAX_LIMIT = 50
+MAX_QUERY_LENGTH = 2000
+
+
+def _check_limit(limit: int) -> None:
+    if not 0 <= limit <= MAX_LIMIT:
+        raise InvalidInputError(f"limit must be between 0 and {MAX_LIMIT}")
+
 
 def save_entry(
     user_id: str,
@@ -68,6 +76,7 @@ def get_entry_with_occurrences(
 def list_recent_entries(
     user_id: str, jwt_token: str | None, limit: int = 10
 ) -> list[dict[str, Any]]:
+    _check_limit(limit)
     return db.list_recent_entries(user_id, jwt_token, limit)
 
 
@@ -79,6 +88,9 @@ def search_entries(
 ) -> list[dict[str, Any]]:
     if not query.strip():
         raise InvalidInputError("query must not be empty")
+    if len(query) > MAX_QUERY_LENGTH:
+        raise InvalidInputError(f"query must be at most {MAX_QUERY_LENGTH} characters")
+    _check_limit(limit)
     vector = embeddings.embed(query)
     return db.match_entries(user_id, jwt_token, vector, limit)
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lib.error_reporting import init_error_reporting
+from lib.rate_limit import RateLimiter
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -16,7 +17,6 @@ from mcp.types import ToolAnnotations
 import rate_limit
 from audit import audited
 from auth import current_user_id, resolve_user_id, resolve_user_id_from_jwt
-from rate_limit import RateLimiter
 from settings import settings
 from tools import entries as entry_tools
 from tools import patterns as pattern_tools
