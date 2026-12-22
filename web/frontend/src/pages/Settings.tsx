@@ -7,6 +7,7 @@ import {
 } from '../api/client'
 import { Button } from '../components/Button'
 import { Toggle } from '../components/Toggle'
+import { supabase } from '../lib/supabase'
 
 const ALL_TIMEZONES = Intl.supportedValuesOf('timeZone')
 
@@ -272,6 +273,7 @@ export function Settings() {
     )
       return
     await api.delete('/account')
+    await supabase.auth.signOut()
     window.location.href = '/login'
   }
 
