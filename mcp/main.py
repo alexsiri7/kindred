@@ -52,8 +52,8 @@ mcp: FastMCP = FastMCP(
 # OAuth 2.1 + discovery routes (registered as @mcp.custom_route())
 # ---------------------------------------------------------------------------
 import oauth_state  # noqa: E402
-from oauth import _proactive_refresh  # noqa: E402,I001
 from oauth import register_routes as _register_oauth_routes  # noqa: E402
+from oauth_maintenance import proactive_refresh  # noqa: E402,I001
 from services.oauth_store import load_refresh_tokens, load_registered_clients  # noqa: E402
 
 _register_oauth_routes(mcp)
@@ -375,7 +375,9 @@ def _truncate_to_cap(loaded: dict, cap: int, kind: str, sort_key: Any = None) ->
             kind,
             cap,
         )
-        items = sorted(loaded.items(), key=sort_key, reverse=True) if sort_key else list(loaded.items())
+        items = (
+            sorted(loaded.items(), key=sort_key, reverse=True) if sort_key else list(loaded.items())
+        )
         loaded = dict(items[:cap])
     return loaded
 
@@ -400,7 +402,7 @@ def build_app() -> ASGIApp:
         load_registered_clients(), oauth_state.MAX_ENTRIES_PER_DICT, "registered clients"
     )
     oauth_state.registered_clients.update(loaded_clients)
-    _proactive_refresh()
+    proactive_refresh()
     return with_user_context(with_rate_limit(mcp.streamable_http_app()))
 
 
