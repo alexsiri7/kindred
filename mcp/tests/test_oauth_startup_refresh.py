@@ -11,7 +11,8 @@ import pytest
 
 import oauth_state
 import settings as settings_module
-from oauth import JWT_EXPIRY_SECONDS, REFRESH_TOKEN_TTL_SECONDS, _proactive_refresh
+from oauth import JWT_EXPIRY_SECONDS, REFRESH_TOKEN_TTL_SECONDS
+from oauth_maintenance import proactive_refresh
 
 SECRET = "test-secret-do-not-use-in-prod-needs-32-bytes-minimum"
 USER_ID = "11111111-2222-3333-4444-555555555555"
@@ -46,8 +47,8 @@ def _seed_session(
 
 
 def test_no_sessions_is_noop() -> None:
-    """Empty refresh_tokens dict: _proactive_refresh must not raise."""
-    _proactive_refresh()
+    """Empty refresh_tokens dict: proactive_refresh must not raise."""
+    proactive_refresh()
     assert oauth_state.refresh_tokens == {}
 
 
@@ -55,7 +56,7 @@ def test_valid_session_unchanged() -> None:
     """Session with fresh access token: entry is not modified."""
     _seed_session(access_token_age_seconds=60)  # issued 1 minute ago
     original_issued_at = oauth_state.refresh_tokens["rt-abc"]["access_token_issued_at"]
-    _proactive_refresh()
+    proactive_refresh()
     assert "rt-abc" in oauth_state.refresh_tokens
     entry = oauth_state.refresh_tokens["rt-abc"]
     # access_token_issued_at must not have been touched
@@ -67,7 +68,7 @@ def test_expired_access_token_updates_issued_at() -> None:
     expired_age = JWT_EXPIRY_SECONDS + 3600  # 1 hour past expiry
     _seed_session(access_token_age_seconds=expired_age)
     before = datetime.now(UTC)
-    _proactive_refresh()
+    proactive_refresh()
     after = datetime.now(UTC)
     assert "rt-abc" in oauth_state.refresh_tokens
     entry = oauth_state.refresh_tokens["rt-abc"]
@@ -86,7 +87,7 @@ def test_near_expiry_access_token_is_refreshed() -> None:
     near_expiry_age = JWT_EXPIRY_SECONDS - 3 * 60
     _seed_session(access_token_age_seconds=near_expiry_age)
     before = datetime.now(UTC)
-    _proactive_refresh()
+    proactive_refresh()
     after = datetime.now(UTC)
     entry = oauth_state.refresh_tokens["rt-abc"]
     # Flagged: issued_at is reset to (now - JWT_EXPIRY_SECONDS) so next grant mints fresh
@@ -108,7 +109,7 @@ def test_expired_refresh_token_is_dropped() -> None:
         "expires_at": datetime.now(UTC) - timedelta(hours=1),  # expired
         "access_token_issued_at": datetime.now(UTC) - timedelta(days=10),
     }
-    _proactive_refresh()
+    proactive_refresh()
     assert "rt-dead" not in oauth_state.refresh_tokens
 
 
@@ -122,8 +123,8 @@ def test_expired_refresh_token_logs_warning(caplog: pytest.LogCaptureFixture) ->
         "expires_at": datetime.now(UTC) - timedelta(hours=1),
         "access_token_issued_at": datetime.now(UTC) - timedelta(days=10),
     }
-    with caplog.at_level(logging.WARNING, logger="oauth"):
-        _proactive_refresh()
+    with caplog.at_level(logging.WARNING, logger="oauth_maintenance"):
+        proactive_refresh()
     assert USER_ID in caplog.text
     assert "re-authenticate" in caplog.text
 
@@ -138,14 +139,14 @@ def test_missing_access_token_issued_at_is_skipped() -> None:
         "expires_at": datetime.now(UTC) + timedelta(days=15),
         # No access_token_issued_at
     }
-    _proactive_refresh()  # must not raise
+    proactive_refresh()  # must not raise
     assert "rt-old" in oauth_state.refresh_tokens  # entry preserved
 
 
 def test_no_secret_key_is_noop(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """If SECRET_KEY is not set, _proactive_refresh() must log a warning and return."""
+    """If SECRET_KEY is not set, proactive_refresh() must log a warning and return."""
     monkeypatch.setattr(settings_module.settings, "secret_key", "")
     oauth_state.refresh_tokens["rt-any"] = {
         "user_id": USER_ID,
@@ -155,8 +156,8 @@ def test_no_secret_key_is_noop(
         "expires_at": datetime.now(UTC) + timedelta(days=1),
         "access_token_issued_at": datetime.now(UTC),
     }
-    with caplog.at_level(logging.WARNING, logger="oauth"):
-        _proactive_refresh()
+    with caplog.at_level(logging.WARNING, logger="oauth_maintenance"):
+        proactive_refresh()
     # Entry must NOT have been processed (function bailed out early)
     assert "rt-any" in oauth_state.refresh_tokens
     assert "SECRET_KEY" in caplog.text
@@ -172,16 +173,16 @@ def test_missing_expires_at_is_not_dropped() -> None:
         "expires_at": None,
         "access_token_issued_at": datetime.now(UTC),
     }
-    _proactive_refresh()
+    proactive_refresh()
     assert "rt-no-exp" in oauth_state.refresh_tokens
 
 
 def test_build_app_calls_proactive_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
-    """build_app() must invoke _proactive_refresh() exactly once on startup."""
+    """build_app() must invoke proactive_refresh() exactly once on startup."""
     import main
 
     mock_refresh = MagicMock()
-    monkeypatch.setattr("oauth._proactive_refresh", mock_refresh)
+    monkeypatch.setattr("oauth_maintenance.proactive_refresh", mock_refresh)
     monkeypatch.setattr("main.load_refresh_tokens", lambda: {})
     monkeypatch.setattr("main.load_registered_clients", lambda: {})
     importlib.reload(main)
