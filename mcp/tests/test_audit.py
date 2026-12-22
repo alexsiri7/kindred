@@ -215,7 +215,7 @@ async def test_audited_emits_single_line_json_with_renamed_fields(
 
 
 def test_module_reload_does_not_duplicate_handlers() -> None:
-    """The ``if not _audit.handlers:`` guard must keep handler count at 1
+    """The ``if not logger.handlers:`` guard must keep handler count at 1
     across module reloads (uvicorn --reload, test runners) — duplicates
     would emit one audit line per reload generation."""
     logger = logging.getLogger("kindred.audit")

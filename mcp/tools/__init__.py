@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
@@ -11,12 +10,7 @@ from lib.errors import CallerError
 from mcp.server.fastmcp.exceptions import ToolError
 from postgrest.exceptions import APIError
 
-logger = logging.getLogger(__name__)
-# FastMCP's root handler wraps lines at 80 columns, which splits the reference in two.
-logger.propagate = False
-_handler = logging.StreamHandler()
-_handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
-logger.addHandler(_handler)
+import audit
 
 _BAD_FORMAT = "invalid argument: dates must be real dates as YYYY-MM-DD, and ids must be UUIDs"
 _BAD_LIMIT = "limit must be between 0 and 2147483647"
@@ -46,7 +40,15 @@ def _client_message(exc: Exception) -> str:
     # returns None and the event is the last one of this request.
     reference = sentry_sdk.capture_exception(exc) or sentry_sdk.last_event_id() or uuid4().hex
     # No exception message: database errors quote the rejected row.
-    logger.error("tool_failed reference=%s type=%s code=%s", reference, type(exc).__name__, code)
+    audit.logger.error(
+        "tool_failed",
+        extra={
+            "event": "tool_failed",
+            "reference": reference,
+            "type": type(exc).__name__,
+            "code": code,
+        },
+    )
     return f"Kindred had an internal error (reference {reference})"
 
 

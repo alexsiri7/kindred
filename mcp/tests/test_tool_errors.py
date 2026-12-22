@@ -19,7 +19,7 @@ from openai import OpenAI
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
-import tools
+import audit
 from auth import current_user_id
 from tools import entries as entry_tools
 from tools import patterns as pattern_tools
@@ -51,7 +51,7 @@ def sent() -> Iterator[_CapturingTransport]:
 def log_output(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
     """What the server's own handler writes; caplog would miss a handler that splits lines."""
     output = io.StringIO()
-    monkeypatch.setattr(tools._handler, "stream", output)
+    monkeypatch.setattr(audit.logger.handlers[0], "stream", output)
     return output
 
 

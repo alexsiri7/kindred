@@ -13,14 +13,14 @@ from pythonjsonlogger.json import JsonFormatter
 
 from auth import current_user_id
 
-_audit = logging.getLogger("kindred.audit")
-_audit.setLevel(logging.INFO)
+logger = logging.getLogger("kindred.audit")
+logger.setLevel(logging.INFO)
 # Don't propagate: keeps audit lines out of root handlers (which may add other
-# formatters), so each tool call produces exactly one single-line JSON record
-# on stdout — what Railway's log pipeline parses.
-_audit.propagate = False
+# formatters), so each record is exactly one single-line JSON object on
+# stdout — what Railway's log pipeline parses.
+logger.propagate = False
 
-if not _audit.handlers:
+if not logger.handlers:
     _handler = logging.StreamHandler(sys.stdout)
     _formatter = JsonFormatter(
         "%(asctime)s %(levelname)s %(message)s",
@@ -30,7 +30,7 @@ if not _audit.handlers:
     # UTC timestamps so log records are unambiguous across deploys/regions.
     _formatter.converter = time.gmtime
     _handler.setFormatter(_formatter)
-    _audit.addHandler(_handler)
+    logger.addHandler(_handler)
 
 
 R = TypeVar("R")
@@ -72,7 +72,7 @@ def audited(
                 # Intentionally NO args/kwargs/result here: MCP tool inputs and
                 # outputs frequently contain credentials or PII (issue #43,
                 # Rafter/ByteBridge). Do not extend this dict with payload data.
-                _audit.info(
+                logger.info(
                     "tool_call",
                     extra={
                         "event": "tool_call",
