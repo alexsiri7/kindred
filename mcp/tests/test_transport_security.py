@@ -8,11 +8,11 @@ from main import _transport_security
 from settings import Settings
 
 
-@pytest.mark.parametrize("hosts", ["", " , "])
+@pytest.mark.parametrize(("environment", "hosts"), [("production", ""), ("staging", " , ")])
 def test_railway_without_allowed_hosts_refuses_to_start(
-    monkeypatch: pytest.MonkeyPatch, hosts: str
+    monkeypatch: pytest.MonkeyPatch, environment: str, hosts: str
 ) -> None:
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", environment)
     monkeypatch.setenv("MCP_ALLOWED_HOSTS", hosts)
     with pytest.raises(RuntimeError, match="MCP_ALLOWED_HOSTS"):
         _transport_security(Settings())
