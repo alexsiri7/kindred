@@ -342,7 +342,8 @@ async def test_auth_code_confidential_client_basic_auth_binds_refresh_token(
     basic = base64.b64encode(f"{CONF_CLIENT_ID}:{CONF_SECRET}".encode()).decode()
     res = await client.post(
         "/oauth/token",
-        data=_auth_code_form("ac-x4", verifier),
+        # Basic credentials take precedence; a form client_id must not rebind the token.
+        data=_auth_code_form("ac-x4", verifier, client_id=PUBLIC_CLIENT_ID),
         headers={"Authorization": f"Basic {basic}"},
     )
     assert res.status_code == 200
