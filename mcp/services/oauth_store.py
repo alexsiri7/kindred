@@ -64,7 +64,7 @@ def _stored_hash(value: str) -> str:
     """The hash for a stored credential column.
 
     A server can start before migration 010 has hashed the rows, so a value may
-    still be raw. Raw values are 43 characters and never look like a hash.
+    still be raw. A raw value never looks like a hash.
     """
     return value if re.fullmatch(r"[0-9a-f]{64}", value) else hash_credential(value)
 

@@ -778,3 +778,51 @@ async def test_refresh_the_database_cannot_record_issues_nothing(
     assert list(oauth_state.refresh_tokens) == [hash_credential(token)]
 
     assert (await _refresh_public(client, token)).status_code == 200
+
+
+async def test_rotation_is_capped_so_reuse_cannot_be_outrun(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "MAX_REFRESH_ROTATIONS", 3)
+    first = current = await _issue_refresh(client, "ac-r5", PUBLIC_CLIENT_ID)
+    for _ in range(3):
+        current = (await _refresh_public(client, current)).json()["refresh_token"]
+
+    # Refused at the limit, and kept so that reuse can still be traced to it.
+    assert (await _refresh_public(client, current)).status_code == 400
+    assert hash_credential(current) in oauth_state.refresh_tokens
+
+    assert (await _refresh_public(client, first)).status_code == 400
+    assert hash_credential(current) not in oauth_state.refresh_tokens
+
+
+async def test_capped_token_still_requires_client_authentication(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "MAX_REFRESH_ROTATIONS", 1)
+    _seed_client(CONF_CLIENT_ID, "client_secret_post", CONF_SECRET)
+    first = await _issue_refresh(client, "ac-r6", CONF_CLIENT_ID)
+    current = (await _refresh(client, first, CONF_SECRET)).json()["refresh_token"]
+
+    assert (await _refresh_public(client, current)).status_code == 401
+    assert (await _refresh(client, current, CONF_SECRET)).status_code == 400
+
+
+async def test_reuse_revokes_when_the_database_delete_fails(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _issue_refresh(client, "ac-r7", PUBLIC_CLIENT_ID)
+    current = (await _refresh_public(client, first)).json()["refresh_token"]
+
+    with monkeypatch.context() as outage:
+        outage.setattr(oauth, "delete_refresh_token", MagicMock(side_effect=StoreUnavailableError))
+        assert (await _refresh_public(client, first)).status_code == 400
+
+    assert (await _refresh_public(client, current)).status_code == 400
+
+
+def test_successor_depends_on_the_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise the holder of one old token could compute the live one."""
+    successor = oauth._next_refresh_token(RAW_REFRESH)
+    monkeypatch.setattr(oauth.settings, "secret_key", SECRET + "-other")
+    assert oauth._next_refresh_token(RAW_REFRESH) != successor

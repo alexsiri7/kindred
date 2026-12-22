@@ -21,6 +21,7 @@ import base64
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -60,9 +61,10 @@ SESSION_TTL_SECONDS = 60 * 10  # 10 minutes
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 MAX_CLIENT_NAME_LENGTH = 100
-# How many rotations back a reused refresh token is still recognised. Covers
-# hourly refreshes for the whole refresh-token TTL; a miss costs about 3 ms.
-MAX_REUSE_LOOKAHEAD = 750
+# Rotations allowed per login before the user has to log in again. It bounds how
+# far a reused refresh token can be behind the live one, so reuse is always found
+# (while SECRET_KEY is unchanged). Walking the whole chain costs about 3 ms.
+MAX_REFRESH_ROTATIONS = 750
 
 WEB_APP_ORIGIN = "https://kindred.interstellarai.net"
 
@@ -244,6 +246,16 @@ def _pkce_s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
+def _rotation_count(token: str) -> int:
+    """How many rotations of its login preceded ``token``.
+
+    Read from the ``<count>.`` prefix, which a login's first token does not have.
+    Only a token found in ``refresh_tokens`` is known to carry a true count.
+    """
+    match = re.match(r"([0-9]{1,4})\.", token)
+    return int(match[1]) if match else 0
+
+
 def _next_refresh_token(token: str) -> str:
     """The token that replaces ``token`` when it is rotated.
 
@@ -253,7 +265,8 @@ def _next_refresh_token(token: str) -> str:
     digest = hmac.digest(
         settings.secret_key.encode(), b"refresh-token-successor:" + token.encode(), "sha256"
     )
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    successor = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return f"{_rotation_count(token) + 1}.{successor}"
 
 
 def _revoke_if_reused(request: Request, form: Any, token: str) -> None:
@@ -263,7 +276,7 @@ def _revoke_if_reused(request: Request, form: Any, token: str) -> None:
     and which holder is the thief is unknown (OAuth 2.1 §4.3.1, RFC 9700
     §4.14.2). The client authenticates first, as for any other use of the grant.
     """
-    for _ in range(MAX_REUSE_LOOKAHEAD):
+    for _ in range(MAX_REFRESH_ROTATIONS - _rotation_count(token)):
         token = _next_refresh_token(token)
         key = hash_credential(token)
         if key not in refresh_tokens:
@@ -281,7 +294,12 @@ def _revoke_if_reused(request: Request, form: Any, token: str) -> None:
         try:
             delete_refresh_token(token)
         except StoreUnavailableError:
-            logger.error("MCP OAuth: revoked grant is still persisted; it returns on restart")
+            logger.error(
+                "MCP OAuth: revoked refresh token %s for client %s is still persisted; "
+                "it returns on restart",
+                key[:8],
+                entry["client_id"],
+            )
         return
 
 
@@ -642,8 +660,13 @@ def register_routes(mcp_obj: FastMCP) -> None:
             if not refresh_token:
                 raise HTTPException(status_code=400, detail="refresh_token is required")
             key = hash_credential(refresh_token)
-            if not cleanup_and_get(refresh_tokens, key):
+            live = cleanup_and_get(refresh_tokens, key)
+            if not live:
                 _revoke_if_reused(request, form, refresh_token)
+            elif _rotation_count(refresh_token) >= MAX_REFRESH_ROTATIONS:
+                # Not consumed: replaying an older token must still find it.
+                _authenticate_client(request, form, str(live.get("client_id", "")))
+                raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
             session = _authenticate_and_consume(
                 request,
                 form,
