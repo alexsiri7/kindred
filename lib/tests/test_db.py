@@ -6,8 +6,10 @@ returns empty data, not an error, and tools just go quiet.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 
+import httpx
 import jwt
 import pytest
 
@@ -95,3 +97,50 @@ def test_user_client_returns_distinct_clients_per_call() -> None:
     assert first is not second
     assert first.headers["Authorization"] == "Bearer jwt-a"
     assert second.headers["Authorization"] == "Bearer jwt-b"
+
+
+def _postgrest_ilike(pattern: str, value: str) -> bool:
+    """PostgREST rewrites every ``*`` to ``%``, escaped or not, before Postgres
+    evaluates the ILIKE pattern."""
+    tokens = re.findall(r"\\.|.", pattern.replace("*", "%"), re.DOTALL)
+    wildcards = {"%": ".*", "_": "."}
+    regex = "".join(wildcards.get(t) or re.escape(t[-1]) for t in tokens)
+    return re.fullmatch(regex, value, re.DOTALL | re.IGNORECASE) is not None
+
+
+@pytest.fixture
+def _stored_patterns(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    names: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        assert params["user_id"] == f"eq.{USER_ID}"
+        pattern = params["name"].removeprefix("ilike.")
+        rows = [{"name": n} for n in names if _postgrest_ilike(pattern, n)]
+        return httpx.Response(200, json=rows[: int(params.get("limit", len(rows)))])
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(db, "_http", lambda: client)
+    return names
+
+
+@pytest.mark.parametrize(
+    ("name", "other"),
+    [
+        ("100% Dread", "100 percent dread"),
+        ("Work_Dread", "work dread"),
+        ("Work*Dread", "work dread"),
+        ("Work*Dread", "work%dread"),
+        ("*Work* Dread", "*work! dread"),
+        ("Work\\Dread", "workdread"),
+        ("Work\\*Dread", "work\\-dread"),
+    ],
+)
+def test_find_pattern_by_name_matches_wildcard_characters_literally(
+    _stored_patterns: list[str], name: str, other: str
+) -> None:
+    _stored_patterns.append(other)
+    assert db.find_pattern_by_name(USER_ID, "jwt", name) is None
+
+    _stored_patterns.append(name)
+    assert db.find_pattern_by_name(USER_ID, "jwt", name.lower()) == {"name": name}

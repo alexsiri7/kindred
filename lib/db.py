@@ -13,6 +13,7 @@ protects against bugs in our own code.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any, cast
@@ -268,20 +269,28 @@ def match_entries(
 # ---------------------------------------------------------------------------
 # patterns
 # ---------------------------------------------------------------------------
+def _asterisk_positions(name: str) -> list[int]:
+    return [i for i, char in enumerate(name) if char == "*"]
+
+
 def find_pattern_by_name(
     user_id: str, jwt_token: str | None, name: str
 ) -> dict[str, Any] | None:
-    # case-insensitive match; PostgREST `ilike` filter
+    # PostgREST turns every `*` in an `ilike` filter into `%`, even an escaped one,
+    # so ask for any single character there and check the asterisks on the rows.
+    escaped = re.sub(r"([\\%_])", r"\\\1", name).replace("*", "_")
     res = (
         _table(user_id, jwt_token, "patterns")
         .select("*")
         .eq("user_id", user_id)
-        .ilike("name", name)
-        .limit(1)
+        .ilike("name", escaped)
         .execute()
     )
-    rows = res.data or []
-    return rows[0] if rows else None
+    asterisks = _asterisk_positions(name)
+    return next(
+        (row for row in res.data or [] if _asterisk_positions(row["name"]) == asterisks),
+        None,
+    )
 
 
 def list_patterns(
