@@ -20,7 +20,11 @@ import oauth_state
 import settings as settings_module
 from main import app
 from oauth_state import hash_credential
-from services.oauth_store import load_refresh_tokens, load_registered_clients
+from services.oauth_store import (
+    StoreUnavailableError,
+    load_refresh_tokens,
+    load_registered_clients,
+)
 
 SECRET = "test-secret-do-not-use-in-prod-needs-32-bytes-minimum"
 SUPABASE_URL = "https://supabase.test"
@@ -710,3 +714,115 @@ async def test_stored_values_are_not_credentials(client: httpx.AsyncClient) -> N
     assert (await _refresh(client, RAW_REFRESH, stored_secret)).status_code == 401
     # Neither attempt consumed the token.
     assert (await _refresh(client, RAW_REFRESH, CONF_SECRET)).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Reuse of rotated refresh tokens (SEC-019)
+# ---------------------------------------------------------------------------
+
+
+async def _refresh_public(client: httpx.AsyncClient, token: str) -> httpx.Response:
+    return await client.post(
+        "/oauth/token", data={"grant_type": "refresh_token", "refresh_token": token}
+    )
+
+
+async def test_reuse_revokes_only_that_login(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deleted: list[str] = []
+    monkeypatch.setattr(oauth, "delete_refresh_token", lambda t: deleted.append(t) or True)
+    other_login = await _issue_refresh(client, "ac-r1", PUBLIC_CLIENT_ID)
+    first = current = await _issue_refresh(client, "ac-r2", PUBLIC_CLIENT_ID)
+    for _ in range(3):
+        current = (await _refresh_public(client, current)).json()["refresh_token"]
+
+    assert (await _refresh_public(client, first)).status_code == 400
+
+    assert deleted[-1] == current
+    assert (await _refresh_public(client, current)).status_code == 400
+    assert (await _refresh_public(client, other_login)).status_code == 200
+
+
+async def test_reuse_is_detected_after_restart(client: httpx.AsyncClient) -> None:
+    _reload_from_db(hash_credential(RAW_REFRESH), hash_credential(CONF_SECRET))
+    current = (await _refresh(client, RAW_REFRESH, CONF_SECRET)).json()["refresh_token"]
+    oauth_state.refresh_tokens.clear()
+    _reload_from_db(hash_credential(current), hash_credential(CONF_SECRET))
+
+    assert (await _refresh(client, RAW_REFRESH, CONF_SECRET)).status_code == 400
+    assert (await _refresh(client, current, CONF_SECRET)).status_code == 400
+
+
+async def test_reuse_revokes_only_for_an_authenticated_client(client: httpx.AsyncClient) -> None:
+    _seed_client(CONF_CLIENT_ID, "client_secret_post", CONF_SECRET)
+    first = await _issue_refresh(client, "ac-r3", CONF_CLIENT_ID)
+    current = (await _refresh(client, first, CONF_SECRET)).json()["refresh_token"]
+
+    assert (await _refresh_public(client, first)).status_code == 401
+    assert hash_credential(current) in oauth_state.refresh_tokens
+
+    assert (await _refresh(client, first, CONF_SECRET)).status_code == 400
+    assert hash_credential(current) not in oauth_state.refresh_tokens
+
+
+async def test_refresh_the_database_cannot_record_issues_nothing(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await _issue_refresh(client, "ac-r4", PUBLIC_CLIENT_ID)
+    with monkeypatch.context() as outage:
+        outage.setattr(oauth, "delete_refresh_token", MagicMock(side_effect=StoreUnavailableError))
+        res = await _refresh_public(client, token)
+    assert res.status_code == 503
+    assert "access_token" not in res.text
+    assert list(oauth_state.refresh_tokens) == [hash_credential(token)]
+
+    assert (await _refresh_public(client, token)).status_code == 200
+
+
+async def test_rotation_is_capped_so_reuse_cannot_be_outrun(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "MAX_REFRESH_ROTATIONS", 3)
+    first = current = await _issue_refresh(client, "ac-r5", PUBLIC_CLIENT_ID)
+    for _ in range(3):
+        current = (await _refresh_public(client, current)).json()["refresh_token"]
+
+    # Refused at the limit, and kept so that reuse can still be traced to it.
+    assert (await _refresh_public(client, current)).status_code == 400
+    assert hash_credential(current) in oauth_state.refresh_tokens
+
+    assert (await _refresh_public(client, first)).status_code == 400
+    assert hash_credential(current) not in oauth_state.refresh_tokens
+
+
+async def test_capped_token_still_requires_client_authentication(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth, "MAX_REFRESH_ROTATIONS", 1)
+    _seed_client(CONF_CLIENT_ID, "client_secret_post", CONF_SECRET)
+    first = await _issue_refresh(client, "ac-r6", CONF_CLIENT_ID)
+    current = (await _refresh(client, first, CONF_SECRET)).json()["refresh_token"]
+
+    assert (await _refresh_public(client, current)).status_code == 401
+    assert (await _refresh(client, current, CONF_SECRET)).status_code == 400
+
+
+async def test_reuse_revokes_when_the_database_delete_fails(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = await _issue_refresh(client, "ac-r7", PUBLIC_CLIENT_ID)
+    current = (await _refresh_public(client, first)).json()["refresh_token"]
+
+    with monkeypatch.context() as outage:
+        outage.setattr(oauth, "delete_refresh_token", MagicMock(side_effect=StoreUnavailableError))
+        assert (await _refresh_public(client, first)).status_code == 400
+
+    assert (await _refresh_public(client, current)).status_code == 400
+
+
+def test_successor_depends_on_the_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise the holder of one old token could compute the live one."""
+    successor = oauth._next_refresh_token(RAW_REFRESH)
+    monkeypatch.setattr(oauth.settings, "secret_key", SECRET + "-other")
+    assert oauth._next_refresh_token(RAW_REFRESH) != successor

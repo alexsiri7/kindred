@@ -98,12 +98,26 @@ def test_delete_refresh_token_reports_whether_row_existed(
 
 
 @patch("services.oauth_store._client")
-def test_delete_refresh_token_db_failure_keeps_grant(mock_client) -> None:
-    """DB failure on delete falls back to in-memory state instead of refusing."""
-    from services.oauth_store import delete_refresh_token
+def test_delete_refresh_token_db_failure_raises(mock_client) -> None:
+    """The row may survive, so the caller must not treat the token as consumed."""
+    from services.oauth_store import StoreUnavailableError, delete_refresh_token
 
     mock_client().rpc().execute.side_effect = RuntimeError("DB down")
-    assert delete_refresh_token("rt-old") is True
+    with pytest.raises(StoreUnavailableError):
+        delete_refresh_token("rt-old")
+
+
+def test_delete_refresh_token_without_persistence_keeps_grant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from services import oauth_store
+
+    monkeypatch.setattr(oauth_store.settings, "supabase_service_role_key", "")
+    oauth_store._client.cache_clear()
+    try:
+        assert oauth_store.delete_refresh_token("rt-old") is True
+    finally:
+        oauth_store._client.cache_clear()
 
 
 @patch("services.oauth_store._client")
