@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Mock } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-const { apiGet, apiPost, apiPatch, apiDelete } = vi.hoisted(() => ({
+const { apiGet, apiPost, apiPatch, apiDelete, signOut } = vi.hoisted(() => ({
   apiGet: vi.fn(),
   apiPost: vi.fn(),
   apiPatch: vi.fn(),
   apiDelete: vi.fn(),
+  signOut: vi.fn(),
 }))
 
 vi.mock('../../api/client', () => ({
@@ -16,6 +17,10 @@ vi.mock('../../api/client', () => ({
     patch: apiPatch,
     delete: apiDelete,
   },
+}))
+
+vi.mock('../../lib/supabase', () => ({
+  supabase: { auth: { signOut } },
 }))
 
 import type { ConnectorTokenSummary } from '../../api/client'
@@ -175,5 +180,35 @@ describe('Settings — connector tokens section', () => {
     expect(
       await screen.findByText(/kdr_new_token_value_12345/),
     ).toBeInTheDocument()
+  })
+})
+
+describe('Settings — delete account', () => {
+  beforeEach(() => {
+    apiGet.mockReset()
+    apiDelete.mockReset()
+    signOut.mockReset()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('ends the local session after deleting the account', async () => {
+    mockEndpoints([])
+    apiDelete.mockResolvedValueOnce(undefined)
+    render(<Settings />)
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Delete everything/i }),
+    )
+
+    await waitFor(() => expect(signOut).toHaveBeenCalled())
+    expect(apiDelete).toHaveBeenCalledWith('/account')
+    // The delete request is authenticated by the session signOut() ends.
+    expect(apiDelete.mock.invocationCallOrder[0]).toBeLessThan(
+      signOut.mock.invocationCallOrder[0],
+    )
   })
 })

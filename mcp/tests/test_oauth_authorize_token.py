@@ -402,7 +402,7 @@ async def test_token_rotation_calls_delete_refresh_token(
 ) -> None:
     """Token rotation (refresh_token grant) must call delete_refresh_token() on consumed token."""
     deleted: list[str] = []
-    monkeypatch.setattr(oauth, "delete_refresh_token", lambda t: deleted.append(t))
+    monkeypatch.setattr(oauth, "delete_refresh_token", lambda t: deleted.append(t) or True)
 
     verifier, _ = _pkce_pair()
     _seed_auth_code(code="ac-del", verifier=verifier, redirect_uri="https://app/cb")
@@ -424,6 +424,35 @@ async def test_token_rotation_calls_delete_refresh_token(
     )
     assert r2.status_code == 200
     assert deleted == [refresh_token_1]
+
+
+async def test_refresh_refused_when_grant_revoked_in_db(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refresh token whose DB row is gone (account deleted) mints nothing."""
+    monkeypatch.setattr(oauth, "delete_refresh_token", lambda _t: False)
+
+    verifier, _ = _pkce_pair()
+    _seed_auth_code(code="ac-revoked", verifier=verifier, redirect_uri="https://app/cb")
+    r1 = await client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": "ac-revoked",
+            "redirect_uri": "https://app/cb",
+            "code_verifier": verifier,
+        },
+    )
+    assert r1.status_code == 200
+    refresh_token_1 = r1.json()["refresh_token"]
+
+    r2 = await client.post(
+        "/oauth/token",
+        data={"grant_type": "refresh_token", "refresh_token": refresh_token_1},
+    )
+    assert r2.status_code == 400
+    assert "access_token" not in r2.text
+    assert refresh_token_1 not in oauth_state.refresh_tokens
 
 
 # ---------------------------------------------------------------------------

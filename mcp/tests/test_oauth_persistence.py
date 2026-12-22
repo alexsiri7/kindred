@@ -85,6 +85,27 @@ def test_delete_refresh_token_on_consumption(mock_client) -> None:
     assert call_args[0][1]["p_token"] == "rt-old"
 
 
+@pytest.mark.parametrize(("deleted", "expected"), [(True, True), (False, False)])
+@patch("services.oauth_store._client")
+def test_delete_refresh_token_reports_whether_row_existed(
+    mock_client, deleted: bool, expected: bool
+) -> None:
+    """The caller refuses a token with no DB row, so its absence must be reported."""
+    from services.oauth_store import delete_refresh_token
+
+    mock_client().rpc().execute.return_value = MagicMock(data=deleted)
+    assert delete_refresh_token("rt-old") is expected
+
+
+@patch("services.oauth_store._client")
+def test_delete_refresh_token_db_failure_keeps_grant(mock_client) -> None:
+    """DB failure on delete falls back to in-memory state instead of refusing."""
+    from services.oauth_store import delete_refresh_token
+
+    mock_client().rpc().execute.side_effect = RuntimeError("DB down")
+    assert delete_refresh_token("rt-old") is True
+
+
 @patch("services.oauth_store._client")
 def test_save_registered_client_calls_upsert(mock_client) -> None:
     from services.oauth_store import save_registered_client
