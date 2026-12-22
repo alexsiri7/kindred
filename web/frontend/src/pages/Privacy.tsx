@@ -1,7 +1,7 @@
 import { Link } from 'react-router'
 import { KindredWordmark } from '../components/Brand'
 
-const LAST_UPDATED = '2026-05-03'
+const LAST_UPDATED = '2026-12-22'
 
 function Section({
   eyebrow,
@@ -168,6 +168,31 @@ export function Privacy() {
               content to Sentry; only error stack traces and request metadata.
             </p>
             <p>
+              <strong>Requesty and OpenAI</strong> — semantic search. When an
+              entry is saved or its summary is edited, we send the summary to
+              Requesty, an AI gateway, which passes it to OpenAI to create an
+              embedding (a list of numbers that represents its meaning). When
+              your entries are searched, the search query is sent the same way.
+              This happens whichever AI provider you have connected. We do not
+              send full transcripts for this. See{' '}
+              <a
+                href="https://www.requesty.ai/privacy"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                requesty.ai/privacy
+              </a>{' '}
+              and{' '}
+              <a
+                href="https://openai.com/enterprise-privacy/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                openai.com/enterprise-privacy
+              </a>
+              .
+            </p>
+            <p>
               <strong>Your chosen AI provider</strong> (e.g. Anthropic Claude,
               OpenAI, etc.) — your conversation is sent to whichever provider
               you have connected via the MCP connector you set up.
@@ -183,17 +208,18 @@ export function Privacy() {
               entries. We commit not to do so except as required to operate the
               service or by law. Data is encrypted in transit (TLS) and at rest
               at the disk level via Supabase. This is{' '}
-              <strong>not end-to-end encryption</strong> — the service and your
-              chosen AI provider need to read your entries to function.
+              <strong>not end-to-end encryption</strong> — the service, your
+              chosen AI provider and the embedding providers named in section 04
+              need to read what is sent to them to function.
             </p>
           </Section>
 
           <Section eyebrow="06" title="No model training by Kindred">
             <p>
               We do not train any model on your data, and we do not license your
-              data to third parties for training. If we add embeddings later
-              (for example, to power <code>/app/search</code>), the embedding
-              provider will be named in this section.
+              data to third parties for training. The embeddings that
+              power semantic search, including <code>/app/search</code>, are
+              created by OpenAI through Requesty, as described in section 04.
             </p>
           </Section>
 
@@ -209,6 +235,10 @@ export function Privacy() {
                 Supabase Data Processing Addendum
               </a>{' '}
               covers Standard Contractual Clauses (SCCs) for these transfers.
+            </p>
+            <p>
+              Entry summaries and search queries sent to Requesty and OpenAI may
+              also be processed outside the UK and EEA.
             </p>
           </Section>
 
