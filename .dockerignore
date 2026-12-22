@@ -1,5 +1,7 @@
 # Allowlist: only what mcp/Dockerfile and web/Dockerfile copy.
 *
+!pyproject.toml
+!uv.lock
 !lib
 !mcp
 !prompts
