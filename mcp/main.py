@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, MutableMapping
 from pathlib import Path
 from typing import Any
 
-import sentry_sdk
+from lib.error_reporting import init_error_reporting
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -25,12 +25,7 @@ logger = logging.getLogger(__name__)
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
-if settings.sentry_dsn:
-    sentry_sdk.init(
-        dsn=settings.sentry_dsn,
-        traces_sample_rate=0.1,
-        environment="production",
-    )
+init_error_reporting(settings.sentry_dsn)
 
 _allowed_hosts = [h.strip() for h in settings.mcp_allowed_hosts.split(",") if h.strip()]
 if _allowed_hosts:
