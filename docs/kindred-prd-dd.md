@@ -308,7 +308,7 @@ Non-negotiable in v1; the implementation should not regress on any of these.
 - All user data scoped by RLS to `auth.uid()`. Cross-user reads are physically impossible from app code, even if a query forgets a `WHERE` clause.
 - Supabase Postgres encryption at rest is on by default.
 - No use of user data for training. We don't train models, but we explicitly select embedding/LLM providers with no-training policies. Verify per provider in `.env.example`.
-- `/settings` exposes data export (full JSON dump of entries + patterns + occurrences) and account deletion (hard delete cascading across all tables).
+- `/settings` exposes data export (full JSON dump of entries + patterns + occurrences, plus profile, settings, connector tokens, OAuth grants and search texts; token values and embedding vectors are left out, and it fails rather than return a partial export) and account deletion (hard delete cascading across all tables).
 - Transcripts are optional per user (toggle in settings). Default: on, because they're useful for retrieval; user can flip to summary-only.
 
 ---

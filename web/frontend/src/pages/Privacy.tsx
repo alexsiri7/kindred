@@ -1,7 +1,7 @@
 import { Link } from 'react-router'
 import { KindredWordmark } from '../components/Brand'
 
-const LAST_UPDATED = '2026-05-03'
+const LAST_UPDATED = '2026-12-22'
 
 function Section({
   eyebrow,
@@ -231,7 +231,8 @@ export function Privacy() {
               <a href="mailto:privacy@interstellarai.net">
                 privacy@interstellarai.net
               </a>
-              .
+              . The exported file leaves out token values and the numeric
+              search vectors computed from your summaries.
             </p>
           </Section>
 

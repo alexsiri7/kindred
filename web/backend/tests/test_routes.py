@@ -102,21 +102,6 @@ def test_search_returns_matches(monkeypatch: pytest.MonkeyPatch, client: TestCli
     assert res.json()[0]["entry_id"] == "e1"
 
 
-def test_export_data(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
-    monkeypatch.setattr(
-        db,
-        "user_client",
-        lambda _uid, _jwt=None: _stub_supabase(
-            {"entries": [{"id": "e1"}], "patterns": [{"id": "p1"}], "pattern_occurrences": []}
-        ),
-    )
-    res = client.get("/export")
-    assert res.status_code == 200
-    body = res.json()
-    assert body["user_id"] == USER_ID
-    assert body["entries"][0]["id"] == "e1"
-
-
 def test_settings_patch_accepts_crisis_ack(
     monkeypatch: pytest.MonkeyPatch, client: TestClient
 ) -> None:

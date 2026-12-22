@@ -178,6 +178,7 @@ export function Settings() {
     ConnectorTokenSummary[]
   >([])
   const [reissued, setReissued] = useState<ConnectorToken | null>(null)
+  const [exportError, setExportError] = useState<string | null>(null)
 
   useEffect(() => {
     api
@@ -253,16 +254,23 @@ export function Settings() {
   }
 
   const exportData = async () => {
-    const data = await api.get<unknown>('/export')
-    const blob = new Blob([JSON.stringify(data, null, 2)], {
-      type: 'application/json',
-    })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = 'kindred-export.json'
-    a.click()
-    URL.revokeObjectURL(url)
+    setExportError(null)
+    try {
+      const data = await api.get<unknown>('/export')
+      const blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: 'application/json',
+      })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = 'kindred-export.json'
+      a.click()
+      URL.revokeObjectURL(url)
+    } catch {
+      setExportError(
+        "The export didn't finish, so nothing was downloaded. Please try again.",
+      )
+    }
   }
 
   const deleteAccount = async () => {
@@ -443,7 +451,8 @@ export function Settings() {
         <div>
           <div className="set-label">Export everything</div>
           <p className="set-help">
-            A JSON dump of every entry, pattern, and occurrence. Yours to take.
+            A JSON file of your journal, profile, settings and connections.
+            Token values and search vectors are left out. Yours to take.
           </p>
         </div>
         <div className="set-control">
@@ -453,6 +462,11 @@ export function Settings() {
           >
             <DownloadIcon /> Export as JSON
           </Button>
+          {exportError && (
+            <p role="alert" style={{ color: 'var(--rust)', fontSize: 13 }}>
+              {exportError}
+            </p>
+          )}
         </div>
       </div>
 
