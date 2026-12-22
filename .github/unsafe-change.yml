@@ -57,6 +57,7 @@ extra_deny_paths:
   - "web/frontend/src/api/client.ts"    # API client attaching the bearer token
   - "web/frontend/vite.config.ts"  # frontend build and test config
   - "mcp/audit.py"                 # audit log of MCP tool calls
+  - "lib/rate_limit.py"            # per-user limiter behind the MCP and web search spend guards
   - "mcp/rate_limit.py"            # abuse/spend guard on the keyed MCP tools
   - "scripts/*"                    # CI gate script run by ci.yml
 
