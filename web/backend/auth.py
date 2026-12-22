@@ -1,22 +1,50 @@
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jwt import PyJWKClient
+from jwt import PyJWKClient, PyJWKClientError
 
 from settings import settings
 
 _bearer = HTTPBearer(auto_error=False)
 
-_jwks_client: PyJWKClient | None = None
+# Short, because while no keys are cached this also delays recovery for valid tokens.
+_JWKS_FAILURE_COOLDOWN_SECONDS = 5.0
 
-def _get_jwks_client() -> PyJWKClient:
+
+class _JWKSClient(PyJWKClient):
+    """PyJWKClient that also limits refetching after a failed fetch.
+
+    PyJWT's own cooldown for unknown key ids starts only after a successful fetch,
+    so while the endpoint fails every unauthenticated token would trigger a request.
+    """
+
+    _last_failed_fetch: float | None = None
+
+    def fetch_data(self) -> Any:
+        if (
+            self._last_failed_fetch is not None
+            and time.monotonic() - self._last_failed_fetch < _JWKS_FAILURE_COOLDOWN_SECONDS
+        ):
+            raise PyJWKClientError("JWKS fetch failed recently; not retrying yet")
+        try:
+            return super().fetch_data()
+        except Exception:
+            self._last_failed_fetch = time.monotonic()
+            raise
+
+
+_jwks_client: _JWKSClient | None = None
+
+
+def _get_jwks_client() -> _JWKSClient:
     global _jwks_client
     if _jwks_client is None:
-        _jwks_client = PyJWKClient(
+        _jwks_client = _JWKSClient(
             f"{settings.supabase_url.rstrip('/')}/auth/v1/.well-known/jwks.json"
         )
     return _jwks_client

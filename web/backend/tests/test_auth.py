@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import io
+import json
+import time
+import urllib.request
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
+from urllib.error import URLError
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
+from jwt.algorithms import ECAlgorithm
 
 from auth import get_current_user
 
@@ -27,6 +33,7 @@ def _make_token(
     private_key=_PRIVATE_KEY,
     aud: str = "authenticated",
     exp_delta: timedelta = timedelta(minutes=5),
+    kid: str | None = None,
 ) -> str:
     now = datetime.now(UTC)
     claims = {
@@ -38,7 +45,7 @@ def _make_token(
     }
     if user_metadata is not None:
         claims["user_metadata"] = user_metadata
-    return jwt.encode(claims, private_key, algorithm="ES256")
+    return jwt.encode(claims, private_key, algorithm="ES256", headers={"kid": kid} if kid else None)
 
 
 def _bearer(token: str) -> HTTPAuthorizationCredentials:
@@ -99,3 +106,99 @@ async def test_missing_bearer_rejected() -> None:
     with pytest.raises(HTTPException) as exc:
         await get_current_user(None)
     assert exc.value.status_code == 401
+
+
+class _FakeJWKSEndpoint:
+    """Stands in for the network under the real JWKS client, with a movable clock."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.failing = False
+        self.serving_html = False
+        self.fetches = 0
+        self._clock_offset = 0.0
+        real_monotonic = time.monotonic
+        monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() + self._clock_offset)
+        monkeypatch.setattr(urllib.request.OpenerDirector, "open", self._open)
+        monkeypatch.setattr("auth._jwks_client", None)
+        monkeypatch.setattr("auth.settings.supabase_url", "https://project.example.invalid")
+
+    def _open(self, *_args: object, **_kwargs: object) -> io.BytesIO:
+        self.fetches += 1
+        if self.failing:
+            raise URLError("endpoint down")
+        if self.serving_html:
+            return io.BytesIO(b"<html>Down for maintenance</html>")
+        jwk = ECAlgorithm.to_jwk(_PUBLIC_KEY, as_dict=True) | {"kid": "current", "use": "sig"}
+        return io.BytesIO(json.dumps({"keys": [jwk]}).encode())
+
+    def advance(self, seconds: float) -> None:
+        self._clock_offset += seconds
+
+
+@pytest.fixture
+def jwks_endpoint(monkeypatch: pytest.MonkeyPatch) -> _FakeJWKSEndpoint:
+    return _FakeJWKSEndpoint(monkeypatch)
+
+
+async def _send_unknown_kids() -> None:
+    for i in range(20):
+        with pytest.raises(HTTPException) as exc:
+            await get_current_user(_bearer(_make_token(kid=f"unknown-{i}")))
+        assert exc.value.status_code == 401
+
+
+async def _assert_current_key_accepted() -> None:
+    user = await get_current_user(_bearer(_make_token(kid="current")))
+    assert user["user_id"] == USER_ID
+
+
+@pytest.mark.asyncio
+async def test_unknown_kids_share_one_fetch_while_endpoint_healthy(
+    jwks_endpoint: _FakeJWKSEndpoint,
+) -> None:
+    await _send_unknown_kids()
+    assert jwks_endpoint.fetches == 1
+
+
+@pytest.mark.asyncio
+async def test_unknown_kids_share_one_fetch_while_endpoint_serves_html(
+    jwks_endpoint: _FakeJWKSEndpoint,
+) -> None:
+    jwks_endpoint.serving_html = True
+    await _send_unknown_kids()
+    assert jwks_endpoint.fetches == 1
+
+
+@pytest.mark.asyncio
+async def test_each_failed_fetch_starts_one_window_that_refused_requests_do_not_extend(
+    jwks_endpoint: _FakeJWKSEndpoint,
+) -> None:
+    jwks_endpoint.failing = True
+    await _send_unknown_kids()
+    assert jwks_endpoint.fetches == 1
+
+    jwks_endpoint.advance(6)
+    await _send_unknown_kids()
+    assert jwks_endpoint.fetches == 2
+
+    jwks_endpoint.failing = False
+    jwks_endpoint.advance(3)
+    await _send_unknown_kids()
+    assert jwks_endpoint.fetches == 2
+
+    jwks_endpoint.advance(3)
+    await _assert_current_key_accepted()
+
+
+@pytest.mark.asyncio
+async def test_unknown_kids_share_one_fetch_while_endpoint_fails_with_cached_keys(
+    jwks_endpoint: _FakeJWKSEndpoint,
+) -> None:
+    await _assert_current_key_accepted()
+    jwks_endpoint.failing = True
+    jwks_endpoint.advance(60)  # past PyJWT's cooldown, within its key cache lifespan
+
+    await _send_unknown_kids()
+
+    assert jwks_endpoint.fetches == 2
+    await _assert_current_key_accepted()
