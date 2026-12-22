@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from lib import db, embeddings
+from lib.errors import InvalidInputError, NotFoundError
 
 
 def save_entry(
@@ -42,14 +43,14 @@ def get_entry_by_date_or_id(
 ) -> dict[str, Any]:
     """Lookup a single entry by either ``date`` or ``entry_id`` (exactly one)."""
     if (date is None) == (entry_id is None):
-        raise ValueError("provide exactly one of `date` or `entry_id`")
+        raise InvalidInputError("provide exactly one of `date` or `entry_id`")
     if entry_id is not None:
         row = db.get_entry_by_id(user_id, jwt_token, entry_id)
     else:
         assert date is not None
         row = db.get_entry_by_date(user_id, jwt_token, date)
     if row is None:
-        raise LookupError("entry not found")
+        raise NotFoundError("entry not found")
     return row
 
 
@@ -59,7 +60,7 @@ def get_entry_with_occurrences(
     """Single entry + its linked pattern_occurrences (web GET /entries/:id shape)."""
     entry = db.get_entry_by_id(user_id, jwt_token, entry_id)
     if entry is None:
-        raise LookupError("entry not found")
+        raise NotFoundError("entry not found")
     entry["occurrences"] = db.list_occurrences_for_entry(user_id, jwt_token, entry_id)
     return entry
 
@@ -77,7 +78,7 @@ def search_entries(
     limit: int = 5,
 ) -> list[dict[str, Any]]:
     if not query.strip():
-        raise ValueError("query must not be empty")
+        raise InvalidInputError("query must not be empty")
     vector = embeddings.embed(query)
     return db.match_entries(user_id, jwt_token, vector, limit)
 
@@ -100,12 +101,12 @@ def update_entry(
     leaves the DB unchanged.
     """
     if (date is None) == (entry_id is None):
-        raise ValueError("provide exactly one of `date` or `entry_id`")
+        raise InvalidInputError("provide exactly one of `date` or `entry_id`")
     if entry_id is None:
         assert date is not None
         row = db.get_entry_by_date(user_id, jwt_token, date)
         if row is None:
-            raise LookupError("entry not found")
+            raise NotFoundError("entry not found")
         entry_id = str(row["id"])
     transcript_dropped = False
     if transcript is not None and not db.transcript_enabled(user_id, jwt_token):
@@ -121,8 +122,8 @@ def update_entry(
         patch["transcript"] = transcript
     if not patch:
         if transcript_dropped:
-            raise ValueError("transcript saving is turned off in Settings")
-        raise ValueError("at least one field must be supplied")
+            raise InvalidInputError("transcript saving is turned off in Settings")
+        raise InvalidInputError("at least one field must be supplied")
     # Pre-compute embedding BEFORE writing to DB so a network failure
     # doesn't leave entry/embedding in diverged state.
     vector: list[float] | None = None
@@ -130,7 +131,7 @@ def update_entry(
         vector = embeddings.embed(summary)
     updated = db.update_entry(user_id, jwt_token, entry_id, patch)
     if updated is None:
-        raise LookupError("entry not found")
+        raise NotFoundError("entry not found")
     if vector is not None:
         db.update_embedding(user_id, jwt_token, entry_id, vector, summary)  # type: ignore[arg-type]
     return updated
@@ -138,5 +139,5 @@ def update_entry(
 
 def delete_entry(user_id: str, jwt_token: str | None, entry_id: str) -> None:
     if db.get_entry_by_id(user_id, jwt_token, entry_id) is None:
-        raise LookupError("entry not found")
+        raise NotFoundError("entry not found")
     db.delete_entry(user_id, jwt_token, entry_id)

@@ -10,6 +10,7 @@ from functools import lru_cache
 
 from openai import OpenAI
 
+from lib.errors import InvalidInputError
 from lib.settings import settings
 
 EMBEDDING_MODEL = "openai/text-embedding-3-small"
@@ -23,7 +24,7 @@ def _client() -> OpenAI:
 
 def embed(text: str) -> list[float]:
     if not text.strip():
-        raise ValueError("cannot embed empty text")
+        raise InvalidInputError("cannot embed empty text")
     resp = _client().embeddings.create(
         model=EMBEDDING_MODEL,
         input=text,
