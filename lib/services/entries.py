@@ -25,6 +25,8 @@ def save_entry(
     Same-day re-entry creates a separate row per call (same as legacy
     behaviour — not a service-level concern).
     """
+    if transcript is not None and not db.transcript_enabled(user_id, jwt_token):
+        transcript = None
     entry_id = db.insert_entry(user_id, jwt_token, date, summary, mood, transcript)
     vector = embeddings.embed(summary)
     db.insert_embedding(user_id, jwt_token, entry_id, vector, summary)
@@ -105,6 +107,11 @@ def update_entry(
         if row is None:
             raise LookupError("entry not found")
         entry_id = str(row["id"])
+    transcript_dropped = False
+    if transcript is not None and not db.transcript_enabled(user_id, jwt_token):
+        transcript = None
+        transcript_dropped = True
+
     patch: dict[str, Any] = {}
     if summary is not None:
         patch["summary"] = summary
@@ -113,6 +120,8 @@ def update_entry(
     if transcript is not None:
         patch["transcript"] = transcript
     if not patch:
+        if transcript_dropped:
+            raise ValueError("transcript saving is turned off in Settings")
         raise ValueError("at least one field must be supplied")
     # Pre-compute embedding BEFORE writing to DB so a network failure
     # doesn't leave entry/embedding in diverged state.

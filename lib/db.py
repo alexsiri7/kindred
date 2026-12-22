@@ -20,6 +20,7 @@ from uuid import UUID
 
 import httpx
 import jwt
+from postgrest import SyncPostgrestClient
 from supabase import Client, create_client
 
 from lib.settings import settings
@@ -52,21 +53,34 @@ def _supabase_user_jwt(user_id: str) -> str:
 
 
 @lru_cache(maxsize=1)
-def _base_client() -> Client:
-    return create_client(settings.supabase_url, settings.supabase_anon_key)
+def _http() -> httpx.Client:
+    # Shared connection pool. httpx.Client is thread-safe; it carries NO
+    # auth — the Authorization header lives on each per-call client below.
+    return httpx.Client(timeout=httpx.Timeout(30.0))
 
 
-def user_client(user_id: str, jwt_token: str | None = None) -> Client:
-    """Anon-key client with a user JWT attached.
+def user_client(user_id: str, jwt_token: str | None = None) -> SyncPostgrestClient:
+    """Fresh per-call PostgREST client with a user JWT attached.
 
     If ``jwt_token`` is provided (web flow), it's attached as-is. If
     ``jwt_token`` is None (MCP flow), we mint one for ``user_id`` from
-    ``SUPABASE_JWT_SECRET``. Either way RLS scopes every query.
+    ``SUPABASE_JWT_SECRET``. RLS scopes every query.
+
+    Never cache or share the return value: it is bound to one user's
+    token. A process-wide ``supabase.Client`` mutated via
+    ``postgrest.auth()`` raced across threads and sent queries under
+    another user's JWT (SEC-001) — so each call gets its own client
+    instead, sharing only the connection-pooled ``httpx.Client``.
     """
-    client = _base_client()
     token = jwt_token if jwt_token is not None else _supabase_user_jwt(user_id)
-    client.postgrest.auth(token)
-    return client
+    return SyncPostgrestClient(
+        f"{settings.supabase_url.rstrip('/')}/rest/v1",
+        headers={
+            "apikey": settings.supabase_anon_key,
+            "Authorization": f"Bearer {token}",
+        },
+        http_client=_http(),
+    )
 
 
 @lru_cache(maxsize=1)
@@ -222,6 +236,16 @@ def update_embedding(
         raise RuntimeError(f"update_embedding matched no row for entry_id={entry_id!r}")
 
 
+def transcript_enabled(user_id: str, jwt_token: str | None) -> bool:
+    """Read the caller's "Save transcripts" setting via a security-definer RPC.
+
+    Fails closed: if the RPC returns anything other than ``True`` (including
+    ``None``, e.g. a missing user row), the transcript must not be stored.
+    """
+    res = user_client(user_id, jwt_token).rpc("my_transcript_enabled", {}).execute()
+    return res.data is True
+
+
 def match_entries(
     user_id: str,
     jwt_token: str | None,
@@ -232,7 +256,7 @@ def match_entries(
         user_client(user_id, jwt_token)
         .rpc(
             "match_entries",
-            {"query_embedding": query_embedding, "match_count": limit},
+            cast(dict[str, str], {"query_embedding": query_embedding, "match_count": limit}),
         )
         .execute()
     )
@@ -325,6 +349,7 @@ def update_pattern_seen(
     res = (
         _table(user_id, jwt_token, "patterns")
         .select("occurrence_count")
+        .eq("user_id", user_id)
         .eq("id", pattern_id)
         .limit(1)
         .execute()
@@ -333,7 +358,7 @@ def update_pattern_seen(
     current = int(rows[0]["occurrence_count"]) if rows else 0
     _table(user_id, jwt_token, "patterns").update(
         {"last_seen_at": last_seen, "occurrence_count": current + 1}
-    ).eq("id", pattern_id).execute()
+    ).eq("user_id", user_id).eq("id", pattern_id).execute()
 
 
 # ---------------------------------------------------------------------------
@@ -447,6 +472,7 @@ __all__ = [
     "list_patterns",
     "list_recent_entries",
     "match_entries",
+    "transcript_enabled",
     "update_embedding",
     "update_entry",
     "update_pattern_seen",

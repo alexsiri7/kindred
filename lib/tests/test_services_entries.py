@@ -192,9 +192,132 @@ def test_update_entry_transcript_only_no_reembed(monkeypatch: pytest.MonkeyPatch
         return {"id": ENTRY_ID, "transcript": transcript}
 
     monkeypatch.setattr(db, "update_entry", fake_update_entry)
+    monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: True)
 
     result = entries_service.update_entry(USER_ID, None, entry_id=ENTRY_ID, transcript=transcript)
     assert result["id"] == ENTRY_ID
+
+
+# ---------------------------------------------------------------------------
+# transcript_enabled enforcement (SEC-005)
+# ---------------------------------------------------------------------------
+
+
+def test_save_entry_drops_transcript_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_insert_entry(
+        user_id: str,
+        jwt_token: str | None,
+        date: str,
+        summary: str,
+        mood: str | None,
+        transcript: list[dict[str, str]] | None,
+    ) -> str:
+        captured["transcript"] = transcript
+        return ENTRY_ID
+
+    monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
+    monkeypatch.setattr(db, "insert_embedding", lambda *a, **k: None)
+    monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
+    monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: False)
+
+    entries_service.save_entry(
+        USER_ID, None, "2026-05-01", "today", transcript=[{"role": "user", "content": "hi"}]
+    )
+    assert captured["transcript"] is None
+
+
+def test_save_entry_keeps_transcript_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    transcript = [{"role": "user", "content": "hi"}]
+    captured: dict[str, Any] = {}
+
+    def fake_insert_entry(
+        user_id: str,
+        jwt_token: str | None,
+        date: str,
+        summary: str,
+        mood: str | None,
+        t: list[dict[str, str]] | None,
+    ) -> str:
+        captured["transcript"] = t
+        return ENTRY_ID
+
+    monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
+    monkeypatch.setattr(db, "insert_embedding", lambda *a, **k: None)
+    monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
+    monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: True)
+
+    entries_service.save_entry(USER_ID, None, "2026-05-01", "today", transcript=transcript)
+    assert captured["transcript"] == transcript
+
+
+def test_save_entry_does_not_check_setting_when_no_transcript_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checked = []
+    monkeypatch.setattr(db, "insert_entry", lambda *a, **k: ENTRY_ID)
+    monkeypatch.setattr(db, "insert_embedding", lambda *a, **k: None)
+    monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
+    monkeypatch.setattr(
+        db, "transcript_enabled", lambda *a, **k: checked.append(1) or True
+    )
+
+    entries_service.save_entry(USER_ID, None, "2026-05-01", "today")
+    assert checked == []
+
+
+def test_update_entry_drops_transcript_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_update_entry(
+        user_id: str, jwt_token: str | None, entry_id: str, patch: dict[str, Any]
+    ) -> dict[str, Any]:
+        captured["patch"] = patch
+        return {"id": ENTRY_ID, **patch}
+
+    monkeypatch.setattr(db, "update_entry", fake_update_entry)
+    monkeypatch.setattr(db, "update_embedding", lambda *a, **k: None)
+    monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
+    monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: False)
+
+    result = entries_service.update_entry(
+        USER_ID,
+        None,
+        entry_id=ENTRY_ID,
+        summary="new summary here",
+        transcript=[{"role": "user", "content": "hi"}],
+    )
+    assert "transcript" not in captured["patch"]
+    assert result["id"] == ENTRY_ID
+
+
+def test_update_entry_transcript_only_disabled_raises_clear_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: False)
+    with pytest.raises(ValueError, match="transcript saving is turned off"):
+        entries_service.update_entry(
+            USER_ID, None, entry_id=ENTRY_ID, transcript=[{"role": "user", "content": "hi"}]
+        )
+
+
+def test_transcript_enabled_fails_closed_when_rpc_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeResponse:
+        data = None
+
+    class _FakeQuery:
+        def execute(self) -> _FakeResponse:
+            return _FakeResponse()
+
+    class _FakeClient:
+        def rpc(self, _name: str, _params: dict[str, Any]) -> _FakeQuery:
+            return _FakeQuery()
+
+    monkeypatch.setattr(db, "user_client", lambda *a, **k: _FakeClient())
+    assert db.transcript_enabled(USER_ID, "jwt") is False
 
 
 def test_get_entry_with_occurrences_raises_when_missing(

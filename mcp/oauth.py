@@ -24,7 +24,7 @@ import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import unquote_plus, urlencode
+from urllib.parse import unquote_plus, urlencode, urlsplit
 
 import httpx
 import jwt
@@ -174,6 +174,30 @@ def _authenticate_and_consume(
     return entry
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_valid_redirect_uri(uri: object) -> bool:
+    """https:// with a host, or http:// to a loopback host. No fragments.
+
+    Blocks javascript:/data:/vbscript:/file: and every other scheme, so the
+    web-app relay can never be made to navigate to script (SEC-004), and
+    blocks non-loopback http:// so a token can't be handed to a plaintext
+    endpoint (SEC-003).
+    """
+    if not isinstance(uri, str) or not uri or len(uri) > 2048:
+        return False
+    try:
+        parts = urlsplit(uri)
+    except ValueError:
+        return False
+    if parts.fragment or any(c in uri for c in "\r\n\t "):
+        return False
+    if parts.scheme == "https":
+        return bool(parts.hostname)
+    return parts.scheme == "http" and (parts.hostname or "") in _LOOPBACK_HOSTS
+
+
 def _pkce_s256(verifier: str) -> str:
     """Compute ``BASE64URL(SHA256(verifier))`` with no padding (RFC 7636 §4.6)."""
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
@@ -308,12 +332,30 @@ def register_routes(mcp_obj: FastMCP) -> None:
         if not isinstance(body, dict):
             body = {}
 
+        redirect_uris = body.get("redirect_uris")
+        if (
+            not isinstance(redirect_uris, list)
+            or not redirect_uris
+            or len(redirect_uris) > 10
+            or not all(_is_valid_redirect_uri(u) for u in redirect_uris)
+        ):
+            return JSONResponse(
+                {
+                    "error": "invalid_redirect_uri",
+                    "error_description": (
+                        "redirect_uris must be a non-empty list of https:// or "
+                        "loopback http:// URIs"
+                    ),
+                },
+                status_code=400,
+            )
+
         client_id = uuid.uuid4().hex
         client_secret = secrets.token_urlsafe(32)
         client = {
             "client_id": client_id,
             "client_secret": client_secret,
-            "redirect_uris": body.get("redirect_uris", []),
+            "redirect_uris": redirect_uris,
             "client_name": body.get("client_name", ""),
             "grant_types": body.get("grant_types", ["authorization_code"]),
             "response_types": body.get("response_types", ["code"]),
@@ -379,7 +421,9 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 status_code=400,
                 detail="Unknown client_id — register first via POST /oauth/register",
             )
-        if redirect_uri not in registered.get("redirect_uris", []):
+        if redirect_uri not in registered.get(
+            "redirect_uris", []
+        ) or not _is_valid_redirect_uri(redirect_uri):
             raise HTTPException(
                 status_code=400, detail="redirect_uri not registered for this client"
             )
@@ -407,6 +451,37 @@ def register_routes(mcp_obj: FastMCP) -> None:
         return RedirectResponse(
             url=f"{WEB_APP_ORIGIN}/mcp-auth?flow={flow_key}",
             status_code=302,
+        )
+
+    # -----------------------------------------------------------------------
+    # Flow info — lets the web-app relay show a consent screen before
+    # completing the flow (SEC-003). Must not consume the session: the
+    # subsequent code-from-session call still needs it.
+    # -----------------------------------------------------------------------
+    @mcp_obj.custom_route("/oauth/flow-info", methods=["POST", "OPTIONS"])  # type: ignore[untyped-decorator]
+    async def oauth_flow_info(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return Response(headers=_CORS_HEADERS)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        session = cleanup_and_get(oauth_sessions, str(body.get("flow_id", "")))
+        if not session:
+            return JSONResponse(
+                {"error": "invalid_request", "error_description": "Invalid or expired flow_id"},
+                status_code=400,
+                headers=_CORS_HEADERS,
+            )
+        client = registered_clients.get(session["client_id"]) or {}
+        return JSONResponse(
+            {
+                "client_name": client.get("client_name") or "Unnamed client",
+                "redirect_host": urlsplit(session["redirect_uri"]).netloc,
+            },
+            headers=_CORS_HEADERS,
         )
 
     # -----------------------------------------------------------------------
@@ -463,8 +538,19 @@ def register_routes(mcp_obj: FastMCP) -> None:
             },
         )
 
+        target = session["redirect_uri"]
+        if not _is_valid_redirect_uri(target):
+            # Belt-and-braces: a client already persisted with a bad
+            # redirect_uri before this validation existed must not reach the
+            # browser-side navigation sink in McpAuth.tsx (SEC-004).
+            return JSONResponse(
+                {"error": "invalid_request", "error_description": "redirect_uri is not valid"},
+                status_code=400,
+                headers=_CORS_HEADERS,
+            )
         params = {"code": kindred_auth_code, "state": session["client_state"]}
-        redirect_url = f"{session['redirect_uri']}?{urlencode(params)}"
+        sep = "&" if urlsplit(target).query else "?"
+        redirect_url = f"{target}{sep}{urlencode(params)}"
         logger.info(
             "MCP OAuth: code-from-session complete for client %s → %s",
             session["client_id"],

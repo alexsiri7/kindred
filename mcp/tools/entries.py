@@ -14,7 +14,7 @@ async def save_entry(
     date: str,
     summary: str,
     mood: str,
-    transcript: list[dict[str, str]],
+    transcript: list[dict[str, str]] | None = None,
 ) -> str:
     """Persist a journaling session and embed its summary.
 

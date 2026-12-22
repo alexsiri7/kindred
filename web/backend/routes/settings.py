@@ -57,9 +57,14 @@ def export_data(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = db.user_client(user["user_id"], user["jwt"])
-    entries = client.table("entries").select("*").execute()
-    patterns = client.table("patterns").select("*").execute()
-    occurrences = client.table("pattern_occurrences").select("*").execute()
+    entries = client.table("entries").select("*").eq("user_id", user["user_id"]).execute()
+    patterns = client.table("patterns").select("*").eq("user_id", user["user_id"]).execute()
+    occurrences = (
+        client.table("pattern_occurrences")
+        .select("*")
+        .eq("user_id", user["user_id"])
+        .execute()
+    )
     return {
         "user_id": user["user_id"],
         "entries": list(entries.data or []),
@@ -74,5 +79,5 @@ def delete_account(
 ) -> dict[str, str]:
     # The security-definer RPC deletes auth.users for auth.uid(); FK ON
     # DELETE CASCADE on every user-owned table cleans up app data atomically.
-    db.user_client(user["user_id"], user["jwt"]).rpc("delete_my_account").execute()
+    db.user_client(user["user_id"], user["jwt"]).rpc("delete_my_account", {}).execute()
     return {"status": "deleted"}

@@ -51,13 +51,15 @@ def healthz() -> dict[str, str]:
 
 # Serve the built React frontend. Static assets are served directly; all
 # other GET requests fall back to index.html (SPA client-side routing).
-_static = Path(__file__).parent / "static"
+_static = (Path(__file__).parent / "static").resolve()
 if _static.exists():
     app.mount("/assets", StaticFiles(directory=_static / "assets"), name="assets")
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str) -> FileResponse:
-        candidate = _static / full_path
-        if candidate.is_file():
+        # Resolve and require containment: `..` segments and absolute paths
+        # (e.g. `//etc/passwd`) must never escape the static root (SEC-002).
+        candidate = (_static / full_path).resolve()
+        if candidate.is_relative_to(_static) and candidate.is_file():
             return FileResponse(candidate)
         return FileResponse(_static / "index.html")
