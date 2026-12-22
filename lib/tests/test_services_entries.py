@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from lib import db, embeddings
+from lib.errors import InvalidInputError
 from lib.services import entries as entries_service
 
 USER_ID = "00000000-1111-2222-3333-444444444444"
@@ -54,6 +55,40 @@ def test_save_entry_inserts_then_embeds(monkeypatch: pytest.MonkeyPatch) -> None
 def test_search_rejects_empty_query() -> None:
     with pytest.raises(ValueError):
         entries_service.search_entries(USER_ID, None, "   ")
+
+
+@pytest.mark.parametrize(
+    ("query", "limit", "reason"),
+    [
+        ("x" * 2001, 5, "at most 2000 characters"),
+        ("loneliness", 51, "between 0 and 50"),
+        ("loneliness", -1, "between 0 and 50"),
+    ],
+)
+def test_search_rejects_out_of_bounds_before_embedding(
+    monkeypatch: pytest.MonkeyPatch, query: str, limit: int, reason: str
+) -> None:
+    embedded: list[str] = []
+    monkeypatch.setattr(embeddings, "embed", embedded.append)
+    with pytest.raises(InvalidInputError, match=reason):
+        entries_service.search_entries(USER_ID, None, query, limit)
+    assert embedded == []
+
+
+def test_search_accepts_the_largest_query_and_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(embeddings, "embed", lambda _text: [0.1])
+    monkeypatch.setattr(db, "match_entries", lambda _uid, _jwt, _vector, limit: [{"n": limit}])
+    assert entries_service.search_entries(USER_ID, None, "x" * 2000, 50) == [{"n": 50}]
+
+
+def test_list_recent_entries_rejects_large_limit_before_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[int] = []
+    monkeypatch.setattr(db, "list_recent_entries", lambda _uid, _jwt, limit: reads.append(limit))
+    with pytest.raises(InvalidInputError, match="between 0 and 50"):
+        entries_service.list_recent_entries(USER_ID, None, 51)
+    assert reads == []
 
 
 def test_get_entry_by_date_or_id_requires_exactly_one_arg(

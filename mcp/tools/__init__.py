@@ -13,7 +13,6 @@ from postgrest.exceptions import APIError
 import audit
 
 _BAD_FORMAT = "invalid argument: dates must be real dates as YYYY-MM-DD, and ids must be UUIDs"
-_BAD_LIMIT = "limit must be between 0 and 2147483647"
 # Argument mistakes that only the database detects, by Postgres or PostgREST code.
 # 22023 (an unknown time zone) is absent: Postgres also uses it for faults of ours,
 # such as a missing role.
@@ -23,9 +22,6 @@ _ARGUMENT_ERRORS = {
     "22009": _BAD_FORMAT,
     "22P02": _BAD_FORMAT,
     "22P05": "text must not contain NUL characters",
-    "22003": _BAD_LIMIT,
-    "2201W": _BAD_LIMIT,
-    "PGRST103": _BAD_LIMIT,
 }
 
 
