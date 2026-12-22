@@ -33,14 +33,22 @@ from settings import settings
 logger = logging.getLogger(__name__)
 
 
+class PersistenceDisabledError(RuntimeError):
+    """SUPABASE_SERVICE_ROLE_KEY is not configured: state lives in memory only."""
+
+
+class StoreUnavailableError(Exception):
+    """The database call failed, so its outcome is unknown."""
+
+
 @lru_cache(maxsize=1)
 def _client() -> Client:
     """Server-only Supabase client for the OAuth persistence RPCs.
 
     Deliberately separate from ``lib.db`` clients: it is never shared with
     user-scoped code paths and never has a user JWT attached. There is no
-    fallback to the anon key — if the key is missing, persistence fails loudly
-    (callers log and continue with in-memory state).
+    fallback to the anon key — if the key is missing, this logs an error and
+    raises ``PersistenceDisabledError``, and callers continue with in-memory state.
     """
     key = settings.supabase_service_role_key
     if not key:
@@ -48,7 +56,7 @@ def _client() -> Client:
             "oauth_store: SUPABASE_SERVICE_ROLE_KEY is not configured — "
             "OAuth token persistence is disabled"
         )
-        raise RuntimeError("SUPABASE_SERVICE_ROLE_KEY is not configured")
+        raise PersistenceDisabledError("SUPABASE_SERVICE_ROLE_KEY is not configured")
     return create_client(settings.supabase_url, key)
 
 
@@ -105,18 +113,21 @@ def delete_refresh_token(token: str) -> bool:
     refuse the grant. Either it was revoked behind this process's in-memory
     store (the account-deletion cascade), or ``save_refresh_token`` failed when
     it was issued; the two are indistinguishable here, so a live user in the
-    second case has to re-authorise. If this delete itself fails, returns True
-    so the server keeps working from in-memory state.
+    second case has to re-authorise. Returns True when persistence is disabled,
+    since the token then exists in memory only.
+
+    Raises ``StoreUnavailableError`` when the delete fails: the row may survive
+    and be loaded again at the next startup.
     """
     try:
         res = _client().rpc("delete_oauth_refresh_token", {"p_token": token}).execute()
-    except Exception:
-        logger.exception(
-            "oauth_store: failed to delete refresh token %s — "
-            "token may be replayable after restart; consider manual cleanup",
-            hash_credential(token)[:8],
-        )
+    except PersistenceDisabledError:
         return True
+    except Exception as exc:
+        logger.exception(
+            "oauth_store: failed to delete refresh token %s", hash_credential(token)[:8]
+        )
+        raise StoreUnavailableError from exc
     return res.data is not False
 
 

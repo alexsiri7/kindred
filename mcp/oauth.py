@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import logging
 import secrets
 import uuid
@@ -44,7 +45,12 @@ from oauth_state import (
     refresh_tokens,
     registered_clients,
 )
-from services.oauth_store import delete_refresh_token, save_refresh_token, save_registered_client
+from services.oauth_store import (
+    StoreUnavailableError,
+    delete_refresh_token,
+    save_refresh_token,
+    save_registered_client,
+)
 from settings import settings
 
 logger = logging.getLogger(__name__)
@@ -54,6 +60,9 @@ SESSION_TTL_SECONDS = 60 * 10  # 10 minutes
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 MAX_CLIENT_NAME_LENGTH = 100
+# How many rotations back a reused refresh token is still recognised. Covers
+# hourly refreshes for the whole refresh-token TTL; a miss costs about 3 ms.
+MAX_REUSE_LOOKAHEAD = 750
 
 WEB_APP_ORIGIN = "https://kindred.interstellarai.net"
 
@@ -235,8 +244,49 @@ def _pkce_s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
+def _next_refresh_token(token: str) -> str:
+    """The token that replaces ``token`` when it is rotated.
+
+    Deriving it links a login's tokens without storing the used ones, and only
+    the holder of ``SECRET_KEY`` can compute it.
+    """
+    digest = hmac.digest(
+        settings.secret_key.encode(), b"refresh-token-successor:" + token.encode(), "sha256"
+    )
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _revoke_if_reused(request: Request, form: Any, token: str) -> None:
+    """Revoke the live refresh token descended from ``token``, if there is one.
+
+    A live descendant proves ``token`` was already rotated, so it may be stolen,
+    and which holder is the thief is unknown (OAuth 2.1 §4.3.1, RFC 9700
+    §4.14.2). The client authenticates first, as for any other use of the grant.
+    """
+    for _ in range(MAX_REUSE_LOOKAHEAD):
+        token = _next_refresh_token(token)
+        key = hash_credential(token)
+        if key not in refresh_tokens:
+            continue
+        entry = cleanup_and_get(refresh_tokens, key)
+        if not entry:
+            return
+        _authenticate_client(request, form, str(entry.get("client_id", "")))
+        cleanup_and_pop(refresh_tokens, key)
+        logger.warning(
+            "MCP OAuth: rotated refresh token reused for client %s, user %s; grant revoked",
+            entry["client_id"],
+            entry["user_id"],
+        )
+        try:
+            delete_refresh_token(token)
+        except StoreUnavailableError:
+            logger.error("MCP OAuth: revoked grant is still persisted; it returns on restart")
+        return
+
+
 def _issue_token_response(
-    user_id: str, email: str | None, client_id: str, scope: str
+    user_id: str, email: str | None, client_id: str, scope: str, refresh_token: str
 ) -> JSONResponse:
     """RFC 6749 token response with a fresh access_token + rotated refresh_token."""
     if not settings.secret_key:
@@ -244,7 +294,6 @@ def _issue_token_response(
 
     now = datetime.now(UTC)
     access_token = _create_jwt(user_id, email)
-    refresh_token = secrets.token_urlsafe(32)
     entry = {
         "user_id": user_id,
         "email": email,
@@ -592,20 +641,31 @@ def register_routes(mcp_obj: FastMCP) -> None:
             refresh_token = str(form.get("refresh_token", ""))
             if not refresh_token:
                 raise HTTPException(status_code=400, detail="refresh_token is required")
+            key = hash_credential(refresh_token)
+            if not cleanup_and_get(refresh_tokens, key):
+                _revoke_if_reused(request, form, refresh_token)
             session = _authenticate_and_consume(
                 request,
                 form,
                 refresh_tokens,
-                hash_credential(refresh_token),
+                key,
                 "Invalid or expired refresh_token",
             )
-            if not delete_refresh_token(refresh_token):
+            try:
+                persisted = delete_refresh_token(refresh_token)
+            except StoreUnavailableError as exc:
+                cleanup_and_store(refresh_tokens, key, session)
+                raise HTTPException(
+                    status_code=503, detail="Token store unavailable, try again"
+                ) from exc
+            if not persisted:
                 raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
             return _issue_token_response(
                 session["user_id"],
                 session.get("email"),
                 session["client_id"],
                 session.get("scope", "mcp"),
+                _next_refresh_token(refresh_token),
             )
 
         if grant_type != "authorization_code":
@@ -629,7 +689,11 @@ def register_routes(mcp_obj: FastMCP) -> None:
 
         client_id = session["client_id"]
         response = _issue_token_response(
-            session["user_id"], session.get("email"), client_id, session.get("scope", "mcp")
+            session["user_id"],
+            session.get("email"),
+            client_id,
+            session.get("scope", "mcp"),
+            secrets.token_urlsafe(32),
         )
         # The table may have pruned this client while it had no refresh token.
         # Saved after the token, whose row keeps this save from pruning it again.
