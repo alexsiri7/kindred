@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { api, type Entry } from '../api/client'
+import { pathSegment } from '../api/path'
 
 export function EntryDetail() {
   const { id } = useParams<{ id: string }>()
@@ -12,11 +13,12 @@ export function EntryDetail() {
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
   async function handleDelete() {
+    if (!id) return
     if (deleteState === 'idle') { setDeleteState('confirm'); return }
     if (deleteState === 'confirm') {
       setDeleteState('deleting')
       try {
-        await api.delete(`/entries/${id}`)
+        await api.delete(`/entries/${pathSegment(id)}`)
         void navigate('/app')
       } catch (e) {
         setDeleteError((e as Error).message)
@@ -28,7 +30,7 @@ export function EntryDetail() {
   useEffect(() => {
     if (!id) return
     api
-      .get<Entry>(`/entries/${id}`)
+      .get<Entry>(`/entries/${pathSegment(id)}`)
       .then(setEntry)
       .catch((e: Error) => setError(e.message))
   }, [id])

@@ -72,8 +72,27 @@ def test_get_entry_returns_404(monkeypatch: pytest.MonkeyPatch, client: TestClie
     monkeypatch.setattr(
         db, "user_client", lambda _uid, _jwt=None: _stub_supabase({"entries": []})
     )
-    res = client.get("/entries/missing")
+    res = client.get("/entries/aaaa1111-bbbb-2222-cccc-333333333333")
     assert res.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/entries/not-a-uuid"),
+        ("DELETE", "/entries/not-a-uuid"),
+        ("GET", "/patterns/not-a-uuid"),
+        ("POST", "/connect/tokens/not-a-uuid/revoke"),
+    ],
+)
+def test_malformed_id_is_rejected_before_the_database(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient, method: str, path: str
+) -> None:
+    user_client = MagicMock()
+    monkeypatch.setattr(db, "user_client", user_client)
+    res = client.request(method, path)
+    assert res.status_code == 422
+    user_client.assert_not_called()
 
 
 def test_list_patterns(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:

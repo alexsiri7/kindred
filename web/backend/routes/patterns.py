@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from lib.services import patterns as patterns_service
@@ -21,12 +22,12 @@ def list_patterns(
 
 @router.get("/{pattern_id}")
 def get_pattern(
-    pattern_id: str,
+    pattern_id: UUID,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     try:
         return patterns_service.get_pattern_with_occurrences(
-            user["user_id"], user["jwt"], pattern_id
+            user["user_id"], user["jwt"], str(pattern_id)
         )
     except LookupError:
         raise HTTPException(
