@@ -25,7 +25,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install uv
         run: pip install uv==0.13.15
@@ -67,6 +67,26 @@ jobs:
             VITE_SENTRY_DSN=
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
+
+      - name: Check both images start as a non-root user
+        run: |
+          check_image() {
+            local name=$1 port=$2 uid
+            uid=$(docker run --rm --entrypoint id "$name:ci" -u)
+            if [ "$uid" = "0" ]; then
+              echo "::error::$name runs as root"
+              return 1
+            fi
+            docker run -d --name "$name" -p "$port:$port" "$name:ci"
+            if ! curl -fsS --retry 15 --retry-delay 1 --retry-all-errors \
+              "http://localhost:$port/healthz"; then
+              docker logs "$name"
+              echo "::error::$name did not answer /healthz as uid $uid"
+              return 1
+            fi
+          }
+          check_image kindred-mcp 8000
+          check_image kindred-web 8001
 
   unsafe-change-tests:
     # The unsafe-change check itself runs from the base branch

@@ -52,7 +52,7 @@ Both services deploy to Railway via CI: every merge to `main` that passes all CI
 
 Before changing any `Dockerfile`, `railway.toml`, or the `lib/` layout, see [docs/runbook-railway.md](docs/runbook-railway.md) for the per-service Railway dashboard contract and CI-driven deploy setup steps.
 
-CI also runs a `docker-build` gate that builds both `mcp/Dockerfile` and `web/Dockerfile` at repo-root context on every PR, catching build-context mismatches before they reach prod.
+CI also runs a `docker-build` gate that builds both `mcp/Dockerfile` and `web/Dockerfile` at repo-root context on every PR, then checks that each image starts as a non-root user and answers `/healthz`, catching build-context mismatches and broken or root images before they reach prod.
 
 ## Development
 

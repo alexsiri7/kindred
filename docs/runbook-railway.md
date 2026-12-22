@@ -50,7 +50,8 @@ If you move, rename, or split a service directory, **also update**:
 
 1. The service's `dockerfilePath` in its `railway.toml`.
 2. The Railway dashboard `Config-as-code Path` if the toml file moved.
-3. Any `COPY <path>` lines in the Dockerfile.
+3. Any `COPY <path>` lines in the Dockerfile, and the allowlist in
+   `.dockerignore`: a path missing there never reaches the build.
 4. Any service-specific `Root Directory` in the Railway dashboard.
 5. The Service tables in this runbook (`docs/runbook-railway.md`).
 6. The web service's `Required build args` list (here and the `ARG`
@@ -67,7 +68,8 @@ If you move, rename, or split a service directory, **also update**:
 
 CI builds both Dockerfiles at repo-root context (the `docker-build`
 job in `.github/workflows/ci.yml`), so build-context mismatches in
-the Dockerfiles themselves now fail at PR time. The Railway
+the Dockerfiles themselves now fail at PR time. The same job fails if
+either image runs as root or does not answer `/healthz`. The Railway
 dashboard's `Root Directory` and `Config-as-code Path` are still
 implicit and not exercised by CI — drift in those settings will
 still only fail at the next prod deploy.

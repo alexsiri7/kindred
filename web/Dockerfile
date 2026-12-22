@@ -2,7 +2,7 @@
 # (Build context must be the repo root so COPY lib/ can reach ../lib.)
 
 # Stage 1: build the React frontend
-FROM node:20-slim AS frontend-build
+FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend-build
 WORKDIR /build
 
 ARG VITE_SUPABASE_URL
@@ -21,7 +21,7 @@ COPY web/frontend/ ./
 RUN npm run build
 
 # Stage 2: Python backend + built frontend assets
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 WORKDIR /app
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /usr/local/bin/uv
@@ -42,5 +42,6 @@ COPY web/backend/ /app/
 COPY --from=frontend-build /build/dist /app/static
 
 ENV PYTHONPATH=/app
+USER nobody
 EXPOSE 8001
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8001"]
