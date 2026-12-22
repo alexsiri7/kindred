@@ -1,6 +1,6 @@
 # Build with: docker build -f mcp/Dockerfile -t kindred-mcp .
 # (Build context must be the repo root so we can copy ../prompts and ../lib.)
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
 
 WORKDIR /app
 
@@ -22,6 +22,7 @@ COPY mcp/ /app/
 COPY prompts/ /prompts/
 
 ENV PYTHONPATH=/app
+USER nobody
 EXPOSE 8000
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,0 +1,26 @@
+# Allowlist: only what mcp/Dockerfile and web/Dockerfile copy.
+*
+!lib
+!mcp
+!prompts
+!web/backend
+!web/frontend
+
+# Tests and dev-only files inside those directories.
+**/tests
+**/__tests__
+web/frontend/src/test
+**/requirements-dev.txt
+
+# Local environments, build output and caches.
+**/.env*
+**/.venv
+**/venv
+**/node_modules
+**/dist
+**/*.egg-info
+**/*.tsbuildinfo
+**/__pycache__
+**/.mypy_cache
+**/.ruff_cache
+**/.pytest_cache
