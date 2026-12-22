@@ -64,6 +64,8 @@ CI also runs a `docker-build` gate that builds both `mcp/Dockerfile` and `web/Do
 
 To add or change a Python dependency, edit the `pyproject.toml` of the package that uses it (dev tools go in the root one), run `uv lock`, and commit both files. CI and the image builds fail if they disagree. Only packages that publish wheels can be installed.
 
+`.github/workflows/dependency-audit.yml` checks the locked runtime dependencies, Python and npm, for known vulnerabilities: on pull requests that change dependencies, on every push to `main`, and daily. It is separate from the CI workflow, so a new advisory does not block deploys. Dependabot opens weekly update pull requests.
+
 ## GitHub Actions secrets
 
 Three secrets must be added in the repo's **Settings → Secrets and variables → Actions**:
