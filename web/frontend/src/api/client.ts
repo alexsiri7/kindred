@@ -1,6 +1,7 @@
+import { DEFAULT_API_BASE } from '../lib/origins'
 import { useAuth } from '../store/auth'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8001'
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? DEFAULT_API_BASE
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
