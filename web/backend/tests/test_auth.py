@@ -113,6 +113,7 @@ class _FakeJWKSEndpoint:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.failing = False
+        self.serving_html = False
         self.fetches = 0
         self._clock_offset = 0.0
         real_monotonic = time.monotonic
@@ -125,6 +126,8 @@ class _FakeJWKSEndpoint:
         self.fetches += 1
         if self.failing:
             raise URLError("endpoint down")
+        if self.serving_html:
+            return io.BytesIO(b"<html>Down for maintenance</html>")
         jwk = ECAlgorithm.to_jwk(_PUBLIC_KEY, as_dict=True) | {"kid": "current", "use": "sig"}
         return io.BytesIO(json.dumps({"keys": [jwk]}).encode())
 
@@ -158,15 +161,32 @@ async def test_unknown_kids_share_one_fetch_while_endpoint_healthy(
 
 
 @pytest.mark.asyncio
-async def test_unknown_kids_share_one_fetch_while_endpoint_fails_without_cached_keys(
+async def test_unknown_kids_share_one_fetch_while_endpoint_serves_html(
+    jwks_endpoint: _FakeJWKSEndpoint,
+) -> None:
+    jwks_endpoint.serving_html = True
+    await _send_unknown_kids()
+    assert jwks_endpoint.fetches == 1
+
+
+@pytest.mark.asyncio
+async def test_each_failed_fetch_starts_one_window_that_refused_requests_do_not_extend(
     jwks_endpoint: _FakeJWKSEndpoint,
 ) -> None:
     jwks_endpoint.failing = True
     await _send_unknown_kids()
     assert jwks_endpoint.fetches == 1
 
-    jwks_endpoint.failing = False
     jwks_endpoint.advance(6)
+    await _send_unknown_kids()
+    assert jwks_endpoint.fetches == 2
+
+    jwks_endpoint.failing = False
+    jwks_endpoint.advance(3)
+    await _send_unknown_kids()
+    assert jwks_endpoint.fetches == 2
+
+    jwks_endpoint.advance(3)
     await _assert_current_key_accepted()
 
 
