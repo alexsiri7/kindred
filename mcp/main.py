@@ -439,8 +439,11 @@ def build_app() -> ASGIApp:
     loaded_clients = _truncate_to_cap(
         load_registered_clients(), oauth_state.MAX_ENTRIES_PER_DICT, "registered clients"
     )
-    # Loaded newest first; eviction takes from the front, so insert oldest first.
-    oauth_state.registered_clients.update(reversed(loaded_clients.items()))
+    # Eviction takes from the front, so insert oldest first. The load puts clients
+    # with a live refresh token first, for truncation only.
+    oauth_state.registered_clients.update(
+        sorted(loaded_clients.items(), key=lambda kv: kv[1]["created_at"])
+    )
     proactive_refresh()
     http_app = mcp.streamable_http_app()
     http_app.add_exception_handler(oauth_state.StoreFullError, store_full_response)

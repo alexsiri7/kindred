@@ -4,7 +4,7 @@
 -- grow oauth_registered_clients without limit and, once the server's in-memory
 -- registry was full, block every new client, even after a restart.
 
--- Registering also prunes the oldest clients beyond the newest 10000 (mirrors
+-- Saving a client also prunes the oldest clients beyond the newest 10000 (mirrors
 -- MAX_ENTRIES_PER_DICT in mcp/oauth_state.py). Clients with a live refresh
 -- token are never pruned: only a verified user can obtain one, and the token
 -- endpoint refuses a grant whose client is gone.

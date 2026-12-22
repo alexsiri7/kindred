@@ -82,7 +82,7 @@ async def store_full_response(_request: Request, exc: Exception) -> Response:
     return JSONResponse(
         {
             "error": "temporarily_unavailable",
-            "error_description": "Server is at capacity, try again later",
+            "error_description": "Server is at capacity, connect again later",
         },
         status_code=503,
         headers={**_CORS_HEADERS, "Retry-After": "60"},
@@ -627,9 +627,11 @@ def register_routes(mcp_obj: FastMCP) -> None:
             if _pkce_s256(code_verifier) != session["code_challenge"]:
                 raise HTTPException(status_code=400, detail="PKCE verification failed")
 
-        return _issue_token_response(
-            session["user_id"],
-            session.get("email"),
-            session["client_id"],
-            session.get("scope", "mcp"),
+        client_id = session["client_id"]
+        response = _issue_token_response(
+            session["user_id"], session.get("email"), client_id, session.get("scope", "mcp")
         )
+        # The table may have pruned this client while it had no refresh token.
+        # Saved after the token, whose row keeps this save from pruning it again.
+        save_registered_client(client_id, registered_clients[client_id])
+        return response

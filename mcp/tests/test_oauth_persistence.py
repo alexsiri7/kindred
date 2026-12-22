@@ -152,6 +152,21 @@ def test_save_registered_client_null_grant_types_uses_defaults(mock_client) -> N
 
 
 @patch("services.oauth_store._client")
+def test_reloaded_client_is_saved_unchanged(mock_client) -> None:
+    """The jsonb columns reload as encoded strings; saving must not encode them again."""
+    from services.oauth_store import save_registered_client
+
+    encoded = {
+        "redirect_uris": '["https://app/cb"]',
+        "grant_types": '["authorization_code"]',
+        "response_types": '["code"]',
+    }
+    save_registered_client("c1", {"client_secret": "s", **encoded})
+    params = mock_client().rpc.call_args[0][1]
+    assert {name: params[f"p_{name}"] for name in encoded} == encoded
+
+
+@patch("services.oauth_store._client")
 def test_load_registered_clients_returns_dict(mock_client) -> None:
     from services.oauth_store import load_registered_clients
 

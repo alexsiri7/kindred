@@ -86,6 +86,10 @@ async def test_full_registry_evicts_oldest_client_without_a_grant(
 ) -> None:
     _seed_clients("granted", "unused-old", "unused-new")
     grants["grant"] = _expiring(client_id="granted")
+    grants["lapsed"] = {
+        "client_id": "unused-old",
+        "expires_at": datetime.now(UTC) - timedelta(minutes=5),
+    }
 
     res = await _register(client)
 
@@ -111,6 +115,39 @@ async def test_registry_full_of_granted_clients_returns_503(
     # The web app reads errors cross-origin.
     assert res.headers["access-control-allow-origin"] == oauth.WEB_APP_ORIGIN
     assert list(oauth_state.registered_clients) == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("grants", [oauth_state.refresh_tokens, oauth_state.auth_codes])
+def test_full_grant_store_keeps_every_grant(small_cap: None, grants: dict[str, Any]) -> None:
+    for key in ("g1", "g2", "g3"):
+        grants[key] = _expiring(client_id="c")
+
+    with pytest.raises(oauth_state.StoreFullError):
+        oauth_state.cleanup_and_store(grants, "g4", _expiring(client_id="c"))
+
+    assert list(grants) == ["g1", "g2", "g3"]
+
+
+async def test_login_saves_client_after_its_refresh_token(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saving the client first would let that save's own pruning delete it."""
+    saved: list[str] = []
+    monkeypatch.setattr(oauth, "save_refresh_token", lambda token, entry: saved.append("token"))
+    monkeypatch.setattr(oauth, "save_registered_client", lambda cid, entry: saved.append(cid))
+    _seed_clients("c")
+    oauth_state.registered_clients["c"]["token_endpoint_auth_method"] = "none"
+    oauth_state.auth_codes["code"] = _expiring(
+        user_id="u", client_id="c", redirect_uri=REDIRECT_URI
+    )
+
+    res = await client.post(
+        "/oauth/token",
+        data={"grant_type": "authorization_code", "code": "code", "redirect_uri": REDIRECT_URI},
+    )
+
+    assert res.status_code == 200
+    assert saved == ["token", "c"]
 
 
 async def test_full_sessions_evict_oldest(client: httpx.AsyncClient, small_cap: None) -> None:
@@ -165,12 +202,17 @@ async def test_kill_switch_disables_source_limits(
 async def test_reloaded_clients_are_evicted_oldest_first(
     monkeypatch: pytest.MonkeyPatch, small_cap: None
 ) -> None:
-    newest_first = {
-        cid: {"client_id": cid, "redirect_uris": [REDIRECT_URI]}
-        for cid in ("newest", "middle", "oldest")
+    # The load puts clients with a live refresh token first, whatever their age.
+    loaded = {
+        cid: {"client_id": cid, "redirect_uris": [REDIRECT_URI], "created_at": created_at}
+        for cid, created_at in (
+            ("oldest", "2026-01-01T00:00:00+00:00"),
+            ("newest", "2026-03-01T00:00:00+00:00"),
+            ("middle", "2026-02-01T00:00:00+00:00"),
+        )
     }
     monkeypatch.setattr(main, "load_refresh_tokens", dict)
-    monkeypatch.setattr(main, "load_registered_clients", lambda: newest_first)
+    monkeypatch.setattr(main, "load_registered_clients", lambda: loaded)
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.build_app()), base_url="http://test"

@@ -93,15 +93,17 @@ def _evictable_key(store: dict[str, Entry]) -> str | None:
 
     Auth codes and refresh tokens require a verified user, so a client one of
     them refers to is in real use and is kept. Caller holds ``_state_lock``.
+
+    Expired grants are purged first: they no longer protect their client, as in
+    the persisted table's own pruning.
     """
     if store is oauth_sessions:
         return next(iter(store), None)
     if store is registered_clients:
-        granted = {
-            entry.get("client_id")
-            for grants in (auth_codes, refresh_tokens)
-            for entry in grants.values()
-        }
+        granted: set[Any] = set()
+        for grants in (auth_codes, refresh_tokens):
+            _cleanup_expired(grants)
+            granted.update(entry.get("client_id") for entry in grants.values())
         return next((client_id for client_id in store if client_id not in granted), None)
     return None
 
