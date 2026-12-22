@@ -18,7 +18,8 @@ import oauth
 import oauth_state
 import settings as settings_module
 from main import app
-from services.oauth_store import load_registered_clients
+from oauth_state import hash_credential
+from services.oauth_store import load_refresh_tokens, load_registered_clients
 
 SECRET = "test-secret-do-not-use-in-prod-needs-32-bytes-minimum"
 SUPABASE_URL = "https://supabase.test"
@@ -201,7 +202,7 @@ CONF_SECRET = "conf-secret-value"
 def _seed_client(client_id: str, method: str, secret: str = "unused-secret") -> None:
     oauth_state.registered_clients[client_id] = {
         "client_id": client_id,
-        "client_secret": secret,
+        "client_secret": hash_credential(secret),
         "redirect_uris": ["https://app/cb"],
         "client_name": client_id,
         "grant_types": ["authorization_code", "refresh_token"],
@@ -379,7 +380,7 @@ async def test_auth_code_confidential_client_basic_auth_binds_refresh_token(
     )
     assert res.status_code == 200
     rt = res.json()["refresh_token"]
-    assert oauth_state.refresh_tokens[rt]["client_id"] == CONF_CLIENT_ID
+    assert oauth_state.refresh_tokens[hash_credential(rt)]["client_id"] == CONF_CLIENT_ID
 
 
 async def test_auth_code_rejects_unregistered_client(client: httpx.AsyncClient) -> None:
@@ -428,11 +429,13 @@ async def test_refresh_token_rotation(client: httpx.AsyncClient) -> None:
     assert r3.status_code == 400
 
 
-async def test_token_rotation_calls_delete_refresh_token(
+async def test_token_rotation_persists_raw_tokens(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Token rotation (refresh_token grant) must call delete_refresh_token() on consumed token."""
+    """The database hashes what it is sent, so the store must get the raw tokens."""
+    saved: list[str] = []
     deleted: list[str] = []
+    monkeypatch.setattr(oauth, "save_refresh_token", lambda t, _e: saved.append(t))
     monkeypatch.setattr(oauth, "delete_refresh_token", lambda t: deleted.append(t) or True)
 
     verifier, _ = _pkce_pair()
@@ -454,6 +457,7 @@ async def test_token_rotation_calls_delete_refresh_token(
         data={"grant_type": "refresh_token", "refresh_token": refresh_token_1},
     )
     assert r2.status_code == 200
+    assert saved == [refresh_token_1, r2.json()["refresh_token"]]
     assert deleted == [refresh_token_1]
 
 
@@ -483,7 +487,7 @@ async def test_refresh_refused_when_grant_revoked_in_db(
     )
     assert r2.status_code == 400
     assert "access_token" not in r2.text
-    assert refresh_token_1 not in oauth_state.refresh_tokens
+    assert hash_credential(refresh_token_1) not in oauth_state.refresh_tokens
 
 
 # ---------------------------------------------------------------------------
@@ -519,7 +523,7 @@ async def test_refresh_confidential_client_requires_secret(client: httpx.AsyncCl
     )
     assert res.status_code == 401
     # A failed authentication must not consume the refresh token.
-    assert rt in oauth_state.refresh_tokens
+    assert hash_credential(rt) in oauth_state.refresh_tokens
 
 
 async def test_refresh_confidential_client_rejects_wrong_secret(
@@ -537,7 +541,7 @@ async def test_refresh_confidential_client_rejects_wrong_secret(
         },
     )
     assert res.status_code == 401
-    assert rt in oauth_state.refresh_tokens
+    assert hash_credential(rt) in oauth_state.refresh_tokens
 
 
 async def test_refresh_confidential_client_rejects_missing_credentials(
@@ -566,7 +570,7 @@ async def test_refresh_confidential_client_post_secret_succeeds(
         },
     )
     assert res.status_code == 200
-    assert rt not in oauth_state.refresh_tokens
+    assert hash_credential(rt) not in oauth_state.refresh_tokens
 
 
 async def test_refresh_confidential_client_basic_auth_succeeds(
@@ -596,7 +600,7 @@ async def test_refresh_rejects_other_clients_token(client: httpx.AsyncClient) ->
         },
     )
     assert res.status_code == 400
-    assert rt in oauth_state.refresh_tokens
+    assert hash_credential(rt) in oauth_state.refresh_tokens
 
 
 async def test_refresh_public_client_with_matching_client_id(client: httpx.AsyncClient) -> None:
@@ -615,3 +619,63 @@ async def test_refresh_rejects_unregistered_client(client: httpx.AsyncClient) ->
         "/oauth/token", data={"grant_type": "refresh_token", "refresh_token": rt}
     )
     assert res.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Stored credentials are hashes (SEC-016)
+# ---------------------------------------------------------------------------
+
+RAW_REFRESH = "refresh-token-value"
+
+
+def _reload_from_db(stored_refresh: str, stored_secret: str) -> None:
+    """Hydrate state from DB rows, as a server restart does."""
+    token_row = {
+        "token": stored_refresh,
+        "user_id": USER_ID,
+        "email": None,
+        "client_id": CONF_CLIENT_ID,
+        "scope": "mcp",
+        "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+    }
+    client_row = {
+        "client_id": CONF_CLIENT_ID,
+        "client_secret": stored_secret,
+        "redirect_uris": ["https://app/cb"],
+        "token_endpoint_auth_method": "client_secret_post",
+    }
+    with patch("services.oauth_store._client") as db:
+        db().rpc().execute.return_value = MagicMock(data=[token_row])
+        oauth_state.refresh_tokens.update(load_refresh_tokens())
+        db().rpc().execute.return_value = MagicMock(data=[client_row])
+        oauth_state.registered_clients.update(load_registered_clients())
+
+
+async def _refresh(client: httpx.AsyncClient, token: str, secret: str) -> httpx.Response:
+    return await client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "refresh_token",
+            "refresh_token": token,
+            "client_id": CONF_CLIENT_ID,
+            "client_secret": secret,
+        },
+    )
+
+
+async def test_unconverted_rows_keep_working_after_restart(client: httpx.AsyncClient) -> None:
+    """A server can start before migration 010 has hashed the rows."""
+    _reload_from_db(RAW_REFRESH, CONF_SECRET)
+    res = await _refresh(client, RAW_REFRESH, CONF_SECRET)
+    assert res.status_code == 200
+
+
+async def test_stored_values_are_not_credentials(client: httpx.AsyncClient) -> None:
+    stored_refresh = hashlib.sha256(RAW_REFRESH.encode()).hexdigest()
+    stored_secret = hashlib.sha256(CONF_SECRET.encode()).hexdigest()
+    _reload_from_db(stored_refresh, stored_secret)
+
+    assert (await _refresh(client, stored_refresh, CONF_SECRET)).status_code == 400
+    assert (await _refresh(client, RAW_REFRESH, stored_secret)).status_code == 401
+    # Neither attempt consumed the token.
+    assert (await _refresh(client, RAW_REFRESH, CONF_SECRET)).status_code == 200

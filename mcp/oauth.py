@@ -39,6 +39,7 @@ from oauth_state import (
     cleanup_and_get,
     cleanup_and_pop,
     cleanup_and_store,
+    hash_credential,
     oauth_sessions,
     refresh_tokens,
     registered_clients,
@@ -149,10 +150,10 @@ def _authenticate_client(request: Request, form: Any, bound_client_id: str) -> N
             )
         return
 
-    expected_secret = str(client.get("client_secret") or "")
-    if not presented_id or not presented_secret or not expected_secret:
+    expected_hash = str(client.get("client_secret") or "")
+    if not presented_id or not presented_secret or not expected_hash:
         raise _invalid_client("Client authentication required")
-    if not secrets.compare_digest(presented_secret, expected_secret):
+    if not secrets.compare_digest(hash_credential(presented_secret), expected_hash):
         raise _invalid_client("Client authentication failed")
 
 
@@ -222,7 +223,7 @@ def _issue_token_response(
         "expires_at": now + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS),
         "access_token_issued_at": now,
     }
-    cleanup_and_store(refresh_tokens, refresh_token, entry)
+    cleanup_and_store(refresh_tokens, hash_credential(refresh_token), entry)
     save_refresh_token(refresh_token, entry)
     return JSONResponse(
         {
@@ -354,7 +355,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
         client_secret = secrets.token_urlsafe(32)
         client = {
             "client_id": client_id,
-            "client_secret": client_secret,
+            "client_secret": hash_credential(client_secret),
             "redirect_uris": redirect_uris,
             "client_name": body.get("client_name", ""),
             "grant_types": body.get("grant_types", ["authorization_code"]),
@@ -574,7 +575,11 @@ def register_routes(mcp_obj: FastMCP) -> None:
             if not refresh_token:
                 raise HTTPException(status_code=400, detail="refresh_token is required")
             session = _authenticate_and_consume(
-                request, form, refresh_tokens, refresh_token, "Invalid or expired refresh_token"
+                request,
+                form,
+                refresh_tokens,
+                hash_credential(refresh_token),
+                "Invalid or expired refresh_token",
             )
             if not delete_refresh_token(refresh_token):
                 raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")

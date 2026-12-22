@@ -9,6 +9,7 @@ and hydrated at startup (see ``services/oauth_store.py``).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -41,12 +42,18 @@ auth_codes: dict[str, Entry] = {}
 #   client_id, client_secret, redirect_uris, client_name, grant_types,
 #   response_types, token_endpoint_auth_method, scope
 # }
+# client_secret is the hash_credential() of the secret, never the secret itself.
 registered_clients: dict[str, Entry] = {}
 
-# refresh_token -> {
+# hash_credential(refresh_token) -> {
 #   user_id, email, client_id, scope, expires_at
 # }
 refresh_tokens: dict[str, Entry] = {}
+
+
+def hash_credential(value: str) -> str:
+    """Lowercase hex SHA-256; must match ``credential_hash`` in migration 010."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _is_expired(entry: Entry, now_ts: float, now_dt: datetime) -> bool:

@@ -67,10 +67,10 @@ def test_load_refresh_tokens_returns_dict(mock_client) -> None:
         ]
     )
     result = load_refresh_tokens()
-    assert "rt-loaded" in result
-    assert result["rt-loaded"]["user_id"] == "u1"
+    entry = result[oauth_state.hash_credential("rt-loaded")]
+    assert entry["user_id"] == "u1"
     # Datetime strings should be parsed back to datetime objects
-    assert isinstance(result["rt-loaded"]["expires_at"], datetime)
+    assert isinstance(entry["expires_at"], datetime)
 
 
 @patch("services.oauth_store._client")

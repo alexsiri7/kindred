@@ -5,7 +5,8 @@ looked up by the MCP server's auth middleware. Tokens carry an
 ``expires_at`` (default 90 days, configurable via
 ``CONNECTOR_TOKEN_TTL_DAYS``), a ``last_used_at`` stamp, and a
 ``revoked_at`` flag. The lookup RPC filters expired/revoked rows so the
-MCP layer transparently sees them as 401s.
+MCP layer transparently sees them as 401s. The database hashes the token on
+insert and on lookup, so the table never holds the raw value.
 """
 
 from __future__ import annotations
