@@ -11,6 +11,7 @@ tables hold server-only OAuth state, so the RPCs are called with a dedicated
 server-side client built from SUPABASE_SERVICE_ROLE_KEY (mcp only — the key is
 never exposed to the web app or browser). This is the single, gated exception
 to the #44 service-role boundary; see scripts/gates.sh.
+The tables hold only SHA-256 hashes of refresh tokens and client secrets.
 All reads/writes are synchronous blocking calls (called from async FastAPI handlers).
 """
 
@@ -18,12 +19,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime
 from functools import lru_cache
 from typing import Any, cast
 
 from supabase import Client, create_client
 
+from oauth_state import hash_credential
 from settings import settings
 
 logger = logging.getLogger(__name__)
@@ -48,13 +51,25 @@ def _client() -> Client:
     return create_client(settings.supabase_url, key)
 
 
+def _stored_hash(value: str) -> str:
+    """The hash for a stored credential column.
+
+    A server can start before migration 010 has hashed the rows, so a value may
+    still be raw. Raw values are 43 characters and never look like a hash.
+    """
+    return value if re.fullmatch(r"[0-9a-f]{64}", value) else hash_credential(value)
+
+
 # ---------------------------------------------------------------------------
 # refresh_tokens
 # ---------------------------------------------------------------------------
 
 
 def save_refresh_token(token: str, entry: dict[str, Any]) -> None:
-    """Upsert a refresh token record. Called after every token issuance."""
+    """Upsert a refresh token record. Called after every token issuance.
+
+    Takes the raw token; the database stores its hash.
+    """
     expires_at = entry["expires_at"]
     if isinstance(expires_at, datetime):
         expires_at = expires_at.isoformat()
@@ -83,6 +98,8 @@ def save_refresh_token(token: str, entry: dict[str, Any]) -> None:
 def delete_refresh_token(token: str) -> bool:
     """Delete a refresh token on consumption (token rotation).
 
+    Takes the raw token; the database hashes it to find the row.
+
     Returns False when the DB held no row for the token, and the caller must
     refuse the grant. Either it was revoked behind this process's in-memory
     store (the account-deletion cascade), or ``save_refresh_token`` failed when
@@ -103,13 +120,16 @@ def delete_refresh_token(token: str) -> bool:
 
 
 def load_refresh_tokens() -> dict[str, dict[str, Any]]:
-    """Purge expired refresh tokens from DB and load the rest. Called at startup."""
+    """Purge expired refresh tokens from DB and load the rest, keyed by token hash.
+
+    Called at startup.
+    """
     try:
         res = _client().rpc("load_oauth_refresh_tokens", {}).execute()
         rows = cast(list[dict[str, Any]], res.data or [])
         result: dict[str, dict[str, Any]] = {}
         for row in rows:
-            token = row.pop("token")
+            token_hash = _stored_hash(row.pop("token"))
             # Re-parse datetime strings to datetime objects to match in-memory format
             for field in ("expires_at", "access_token_issued_at", "created_at"):
                 val = row.get(field)
@@ -118,7 +138,7 @@ def load_refresh_tokens() -> dict[str, dict[str, Any]]:
                         row[field] = datetime.fromisoformat(val)
                     except ValueError:
                         pass
-            result[token] = row
+            result[token_hash] = row
         logger.info("oauth_store: loaded %d refresh token(s) from DB", len(result))
         return result
     except Exception:
@@ -132,7 +152,10 @@ def load_refresh_tokens() -> dict[str, dict[str, Any]]:
 
 
 def save_registered_client(client_id: str, entry: dict[str, Any]) -> None:
-    """Upsert a registered client record. Called on /oauth/register."""
+    """Upsert a registered client record. Called on /oauth/register.
+
+    ``entry["client_secret"]`` is already hashed, as in ``registered_clients``.
+    """
     # The columns are NOT NULL, and a registration may send these two as null.
     grant_types = entry.get("grant_types") or ["authorization_code"]
     response_types = entry.get("response_types") or ["code"]
@@ -173,7 +196,11 @@ def load_registered_clients() -> dict[str, dict[str, Any]]:
         res = _client().rpc("load_oauth_registered_clients", {}).execute()
         rows = cast(list[dict[str, Any]], res.data or [])
         result = {
-            row["client_id"]: {**row, "redirect_uris": _redirect_uri_list(row["redirect_uris"])}
+            row["client_id"]: {
+                **row,
+                "client_secret": _stored_hash(row["client_secret"]),
+                "redirect_uris": _redirect_uri_list(row["redirect_uris"]),
+            }
             for row in rows
         }
         logger.info("oauth_store: loaded %d registered client(s) from DB", len(result))

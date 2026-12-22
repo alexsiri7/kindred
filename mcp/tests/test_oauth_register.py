@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 import pytest
@@ -93,6 +95,19 @@ async def test_register_persists_to_db(
     )
     assert res.status_code == 201
     assert saved == [res.json()["client_id"]]
+
+
+async def test_register_keeps_only_the_secret_hash(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved: list[dict[str, Any]] = []
+    monkeypatch.setattr(oauth, "save_registered_client", lambda _cid, e: saved.append(e))
+    res = await client.post("/oauth/register", json={"redirect_uris": ["https://example.com/cb"]})
+    data = res.json()
+    secret_hash = hashlib.sha256(data["client_secret"].encode()).hexdigest()
+    assert saved[0]["client_secret"] == secret_hash
+    in_memory = oauth_state.registered_clients[data["client_id"]]
+    assert in_memory["client_secret"] == secret_hash
 
 
 # ---------------------------------------------------------------------------
