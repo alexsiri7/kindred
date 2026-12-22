@@ -731,19 +731,21 @@ async def _refresh_public(client: httpx.AsyncClient, token: str) -> httpx.Respon
     )
 
 
+@pytest.mark.parametrize("reused", [0, 2])
 async def test_reuse_revokes_only_that_login(
-    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, reused: int
 ) -> None:
-    revoked: list[str] = []
-    monkeypatch.setattr(oauth, "revoke_refresh_token_family", revoked.append)
+    revoked: list[tuple[str, str]] = []
+    monkeypatch.setattr(oauth, "revoke_refresh_token_family", lambda *ids: revoked.append(ids))
     other_login = await _issue_refresh(client, "ac-r1", PUBLIC_CLIENT_ID)
-    first = current = await _issue_refresh(client, "ac-r2", PUBLIC_CLIENT_ID)
+    tokens = [await _issue_refresh(client, "ac-r2", PUBLIC_CLIENT_ID)]
     for _ in range(3):
-        current = (await _refresh_public(client, current)).json()["refresh_token"]
+        tokens.append((await _refresh_public(client, tokens[-1])).json()["refresh_token"])
+    current = tokens[-1]
 
-    assert (await _refresh_public(client, first)).status_code == 400
+    assert (await _refresh_public(client, tokens[reused])).status_code == 400
 
-    assert revoked == [hash_credential(first)]
+    assert revoked == [(hash_credential(tokens[0]), hash_credential(current))]
     assert (await _refresh_public(client, current)).status_code == 400
     assert (await _refresh_public(client, other_login)).status_code == 200
 

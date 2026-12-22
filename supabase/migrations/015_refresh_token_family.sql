@@ -7,7 +7,7 @@
 
 alter table oauth_refresh_tokens add column family_id text;
 comment on column oauth_refresh_tokens.family_id is
-    'SHA-256 (lowercase hex) of the first token of the login. Null, on rows from before 015, means the row''s own token.';
+    'SHA-256 (lowercase hex) of the first token of the login. Null on rows saved before 015. The server then uses the row''s own token, so if the new server had already refreshed that login, reuse of its earlier tokens goes undetected after a restart until its next refresh.';
 
 create or replace function upsert_oauth_refresh_token(
     p_token                  text,
@@ -23,12 +23,12 @@ volatile
 security definer
 set search_path = public
 as $$
-    -- The pattern must match _login_root() in mcp/oauth.py.
+    -- Must split tokens as _login_root() in mcp/oauth.py does.
     insert into oauth_refresh_tokens
         (token, user_id, email, client_id, scope, expires_at, access_token_issued_at, family_id)
     values
         (p_token, p_user_id::uuid, p_email, p_client_id, p_scope, p_expires_at, p_access_token_issued_at,
-         credential_hash(substring(p_token from '^(?:[0-9]{1,4}\.)?[^.]+')))
+         credential_hash(split_part(p_token, '~', 1)))
     on conflict (token) do update set
         user_id                  = excluded.user_id,
         email                    = excluded.email,
@@ -39,14 +39,15 @@ as $$
         family_id                = excluded.family_id;
 $$;
 
-create function revoke_oauth_refresh_token_family(p_family_id text)
+-- p_token_hash is the live token's hash: its row has no family if saved before 015.
+create function revoke_oauth_refresh_token_family(p_family_id text, p_token_hash text)
 returns void
 language sql
 volatile
 security definer
 set search_path = public
 as $$
-    delete from oauth_refresh_tokens where coalesce(family_id, token) = p_family_id;
+    delete from oauth_refresh_tokens where family_id = p_family_id or token = p_token_hash;
 $$;
-revoke execute on function public.revoke_oauth_refresh_token_family(text) from public, anon, authenticated;
-grant execute on function public.revoke_oauth_refresh_token_family(text) to service_role;
+revoke execute on function public.revoke_oauth_refresh_token_family(text, text) from public, anon, authenticated;
+grant execute on function public.revoke_oauth_refresh_token_family(text, text) to service_role;

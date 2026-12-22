@@ -114,7 +114,7 @@ def test_revoke_refresh_token_family_db_failure_raises(mock_client) -> None:
 
     mock_client().rpc().execute.side_effect = RuntimeError("DB down")
     with pytest.raises(StoreUnavailableError):
-        revoke_refresh_token_family("family-hash")
+        revoke_refresh_token_family("family-hash", "token-hash")
 
 
 def test_delete_refresh_token_without_persistence_keeps_grant(

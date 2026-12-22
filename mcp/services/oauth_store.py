@@ -131,13 +131,19 @@ def delete_refresh_token(token: str) -> bool:
     return res.data is not False
 
 
-def revoke_refresh_token_family(family_id: str) -> None:
+def revoke_refresh_token_family(family_id: str, live_token_hash: str) -> None:
     """Delete every persisted refresh token of a login.
+
+    The live token is also matched by its own hash, because a row saved before
+    migration 015 ran has no family.
 
     Raises ``StoreUnavailableError`` when the delete fails.
     """
     try:
-        _client().rpc("revoke_oauth_refresh_token_family", {"p_family_id": family_id}).execute()
+        _client().rpc(
+            "revoke_oauth_refresh_token_family",
+            {"p_family_id": family_id, "p_token_hash": live_token_hash},
+        ).execute()
     except PersistenceDisabledError:
         return
     except Exception as exc:

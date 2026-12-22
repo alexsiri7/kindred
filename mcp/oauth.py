@@ -248,12 +248,10 @@ def _pkce_s256(verifier: str) -> str:
 def _login_root(token: str) -> str:
     """The first refresh token of the login ``token`` belongs to.
 
-    Later tokens are ``<first token>.<random>``. A token issued by the version
-    before this format, ``<count>.<digest>``, counts as a first token. The
-    pattern must match ``upsert_oauth_refresh_token`` in migration 015.
+    Later tokens are ``<first token>~<random>``; no first token contains a ``~``.
+    ``upsert_oauth_refresh_token`` in migration 015 splits tokens the same way.
     """
-    match = re.match(r"(?:[0-9]{1,4}\.)?[^.]+", token)
-    return match[0] if match else token
+    return token.split("~", 1)[0]
 
 
 def _legacy_successor(token: str) -> str:
@@ -301,7 +299,7 @@ def _revoke_if_reused(request: Request, form: Any, token: str) -> None:
         entry["user_id"],
     )
     try:
-        revoke_refresh_token_family(entry["family_id"])
+        revoke_refresh_token_family(entry["family_id"], key)
     except StoreUnavailableError:
         logger.error(
             "MCP OAuth: revoked refresh token %s for client %s is still persisted; "
@@ -692,7 +690,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 session.get("email"),
                 session["client_id"],
                 session.get("scope", "mcp"),
-                f"{_login_root(refresh_token)}.{secrets.token_urlsafe(32)}",
+                f"{_login_root(refresh_token)}~{secrets.token_urlsafe(32)}",
             )
 
         if grant_type != "authorization_code":
