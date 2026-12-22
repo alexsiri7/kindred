@@ -58,6 +58,7 @@ async def test_save_entry_inserts_then_embeds(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
     monkeypatch.setattr(embeddings, "embed", fake_embed)
     monkeypatch.setattr(db, "insert_embedding", fake_insert_embedding)
+    monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: True)
 
     result = await entry_tools.save_entry(
         "2026-05-01",
@@ -67,6 +68,16 @@ async def test_save_entry_inserts_then_embeds(monkeypatch: pytest.MonkeyPatch) -
     )
     assert result == ENTRY_ID
     assert calls == ["insert_entry", "embed", "insert_embedding"]
+
+
+async def test_save_entry_without_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The MCP tool's transcript parameter must be optional (SEC-005)."""
+    monkeypatch.setattr(db, "insert_entry", lambda *a, **k: ENTRY_ID)
+    monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
+    monkeypatch.setattr(db, "insert_embedding", lambda *a, **k: None)
+
+    result = await entry_tools.save_entry("2026-05-01", "today was hard", "heavy")
+    assert result == ENTRY_ID
 
 
 async def test_get_entry_requires_exactly_one_arg(monkeypatch: pytest.MonkeyPatch) -> None:

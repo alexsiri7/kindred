@@ -236,6 +236,16 @@ def update_embedding(
         raise RuntimeError(f"update_embedding matched no row for entry_id={entry_id!r}")
 
 
+def transcript_enabled(user_id: str, jwt_token: str | None) -> bool:
+    """Read the caller's "Save transcripts" setting via a security-definer RPC.
+
+    Fails closed: if the RPC returns anything other than ``True`` (including
+    ``None``, e.g. a missing user row), the transcript must not be stored.
+    """
+    res = user_client(user_id, jwt_token).rpc("my_transcript_enabled", {}).execute()
+    return res.data is True
+
+
 def match_entries(
     user_id: str,
     jwt_token: str | None,
@@ -462,6 +472,7 @@ __all__ = [
     "list_patterns",
     "list_recent_entries",
     "match_entries",
+    "transcript_enabled",
     "update_embedding",
     "update_entry",
     "update_pattern_seen",
