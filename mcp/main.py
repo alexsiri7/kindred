@@ -367,7 +367,9 @@ def with_rate_limit(app: ASGIApp, limiter: RateLimiter | None = None) -> ASGIApp
     return wrapper
 
 
-def _truncate_to_cap(loaded: dict, cap: int, kind: str, sort_key: Any = None) -> dict:
+def _truncate_to_cap(
+    loaded: dict[str, Any], cap: int, kind: str, sort_key: Any = None
+) -> dict[str, Any]:
     if len(loaded) > cap:
         logger.warning(
             "oauth_store: loaded %d %s from DB, exceeds cap %d — truncating",
