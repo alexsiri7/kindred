@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from contextvars import ContextVar
+from datetime import UTC, datetime
 
 import jwt
 from lib.services import tokens
@@ -48,17 +49,53 @@ async def resolve_user_id(token: str) -> str | None:
     return await asyncio.to_thread(tokens.lookup_token, token)
 
 
-def resolve_user_id_from_jwt(token: str) -> str | None:
-    """Decode an HS256 JWT signed with ``settings.secret_key``.
+JWT_AUDIENCE = "mcp"
+MIN_SECRET_KEY_BYTES = 32  # RFC 7518 §3.2: an HS256 key must be at least 256 bits.
+# Tokens issued before #159 have neither ``aud`` nor ``iss`` and live 7 days.
+# After this date the constant and the branch that reads it can be deleted.
+LEGACY_JWT_CUTOFF = datetime(2027, 1, 31, tzinfo=UTC)
 
-    Returns the ``sub`` claim (user_id) or ``None`` if verification fails for
-    any reason (missing secret, expired token, bad signature, malformed payload).
+
+def validate_secret_key() -> None:
+    """Raise ``ValueError`` if ``SECRET_KEY`` is set but unsafe to sign JWTs with.
+
+    An empty key is allowed: OAuth is then disabled and connector tokens still work.
     """
-    if not settings.secret_key:
+    key = settings.secret_key
+    if not key:
+        return
+    if len(key.encode("utf-8")) < MIN_SECRET_KEY_BYTES:
+        raise ValueError(f"SECRET_KEY must be at least {MIN_SECRET_KEY_BYTES} bytes")
+    if key == settings.supabase_jwt_secret:
+        raise ValueError("SECRET_KEY must differ from SUPABASE_JWT_SECRET")
+
+
+def resolve_user_id_from_jwt(token: str) -> str | None:
+    """Verify an access token minted by this server and return its ``sub`` (user_id).
+
+    Returns ``None`` if the server has no ``SECRET_KEY`` or ``MCP_BASE_URL``, or if
+    the signature, ``exp``, ``aud`` or ``iss`` is missing or wrong. Until
+    ``LEGACY_JWT_CUTOFF``, a token with neither ``aud`` nor ``iss`` is accepted.
+    """
+    issuer = settings.mcp_base_url.rstrip("/")
+    if not settings.secret_key or not issuer:
         return None
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"])
+        payload = jwt.decode(
+            token,
+            settings.secret_key,
+            algorithms=["HS256"],
+            options={"require": ["exp", "sub"], "verify_aud": False},
+        )
+        is_legacy = "aud" not in payload and "iss" not in payload
+        if not is_legacy or datetime.now(UTC) >= LEGACY_JWT_CUTOFF:
+            jwt.decode(
+                token,
+                settings.secret_key,
+                algorithms=["HS256"],
+                audience=JWT_AUDIENCE,
+                issuer=issuer,
+            )
     except jwt.PyJWTError:
         return None
-    sub = payload.get("sub")
-    return str(sub) if sub else None
+    return str(payload["sub"]) or None

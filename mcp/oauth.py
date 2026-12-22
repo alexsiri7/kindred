@@ -35,6 +35,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
+from auth import JWT_AUDIENCE
 from oauth_state import (
     Entry,
     auth_codes,
@@ -106,16 +107,23 @@ def _base_url() -> str:
     return settings.mcp_base_url.rstrip("/")
 
 
-def _create_jwt(user_id: str, email: str | None) -> str:
+def _require_jwt_config() -> None:
+    """Raise 501 unless the server can sign access tokens and name their issuer."""
+    if not settings.secret_key:
+        raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
+    _base_url()
+
+
+def _create_jwt(user_id: str) -> str:
     """Mint an HS256 JWT signed with ``settings.secret_key``."""
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
+        "iss": _base_url(),
+        "aud": JWT_AUDIENCE,
         "sub": user_id,
         "iat": int(now.timestamp()),
         "exp": int(now.timestamp()) + JWT_EXPIRY_SECONDS,
     }
-    if email:
-        payload["email"] = email
     return jwt.encode(payload, settings.secret_key, algorithm="HS256")
 
 
@@ -313,11 +321,8 @@ def _issue_token_response(
     user_id: str, email: str | None, client_id: str, scope: str, refresh_token: str
 ) -> JSONResponse:
     """RFC 6749 token response with a fresh access_token + rotated refresh_token."""
-    if not settings.secret_key:
-        raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
-
     now = datetime.now(UTC)
-    access_token = _create_jwt(user_id, email)
+    access_token = _create_jwt(user_id)
     entry = {
         "user_id": user_id,
         "email": email,
@@ -495,8 +500,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
     # -----------------------------------------------------------------------
     @mcp_obj.custom_route("/oauth/authorize", methods=["GET"])  # type: ignore[untyped-decorator]
     async def oauth_authorize(request: Request) -> Response:
-        if not settings.secret_key:
-            raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
+        _require_jwt_config()
 
         qp = request.query_params
         client_id = qp.get("client_id", "")
@@ -656,8 +660,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
     # -----------------------------------------------------------------------
     @mcp_obj.custom_route("/oauth/token", methods=["POST"])  # type: ignore[untyped-decorator]
     async def oauth_token(request: Request) -> Response:
-        if not settings.secret_key:
-            raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
+        _require_jwt_config()
 
         form = await request.form()
         grant_type = str(form.get("grant_type", ""))

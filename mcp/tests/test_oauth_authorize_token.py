@@ -18,6 +18,7 @@ import pytest
 import oauth
 import oauth_state
 import settings as settings_module
+from auth import resolve_user_id_from_jwt
 from main import app
 from oauth_state import hash_credential
 from services.oauth_store import (
@@ -289,9 +290,33 @@ async def test_token_authorization_code_returns_jwt(client: httpx.AsyncClient) -
     body = res.json()
     assert body["token_type"] == "bearer"
     assert "access_token" in body and "refresh_token" in body
-    claims = jwt.decode(body["access_token"], SECRET, algorithms=["HS256"])
+    claims = jwt.decode(
+        body["access_token"], SECRET, algorithms=["HS256"], audience="mcp", issuer=BASE
+    )
     assert claims["sub"] == USER_ID
-    assert claims["email"] == "u@example.com"
+    assert "email" not in claims
+
+
+async def test_issued_token_authenticates(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issuing and validation must agree on the issuer, trailing slash or not."""
+    monkeypatch.setattr(settings_module.settings, "mcp_base_url", BASE + "/")
+    verifier, _ = _pkce_pair()
+    _seed_auth_code(code="ac-rt", verifier=verifier, redirect_uri="https://app/cb")
+    res = await client.post("/oauth/token", data=_auth_code_form("ac-rt", verifier))
+    assert resolve_user_id_from_jwt(res.json()["access_token"]) == USER_ID
+
+
+async def test_token_without_base_url_keeps_the_code(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings_module.settings, "mcp_base_url", "")
+    verifier, _ = _pkce_pair()
+    _seed_auth_code(code="ac-nb", verifier=verifier, redirect_uri="https://app/cb")
+    res = await client.post("/oauth/token", data=_auth_code_form("ac-nb", verifier))
+    assert res.status_code == 501
+    assert "ac-nb" in oauth_state.auth_codes
 
 
 async def test_token_rejects_wrong_verifier(client: httpx.AsyncClient) -> None:
@@ -453,7 +478,9 @@ async def test_refresh_token_rotation(client: httpx.AsyncClient) -> None:
     body = r2.json()
     refresh_2 = body["refresh_token"]
     assert refresh_2 != refresh_1
-    claims = jwt.decode(body["access_token"], SECRET, algorithms=["HS256"])
+    claims = jwt.decode(
+        body["access_token"], SECRET, algorithms=["HS256"], audience="mcp", issuer=BASE
+    )
     assert claims["sub"] == USER_ID
 
     # Old refresh token must now be rejected (single-use rotation).
