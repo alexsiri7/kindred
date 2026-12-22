@@ -7,8 +7,6 @@ returns empty data, not an error, and tools just go quiet.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
-from unittest.mock import MagicMock
 
 import jwt
 import pytest
@@ -23,6 +21,14 @@ USER_ID = "11111111-2222-3333-4444-555555555555"
 @pytest.fixture
 def _supabase_jwt_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings_module.settings, "supabase_jwt_secret", JWT_SECRET)
+
+
+@pytest.fixture(autouse=True)
+def _supabase_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    # user_client() builds a real SyncPostgrestClient, which validates its
+    # base_url eagerly even though these tests never send a request.
+    monkeypatch.setattr(settings_module.settings, "supabase_url", "https://example.supabase.co")
+    monkeypatch.setattr(settings_module.settings, "supabase_anon_key", "test-anon-key")
 
 
 def test_user_client_jwt_signed_with_supabase_jwt_secret(
@@ -58,37 +64,34 @@ def test_user_client_raises_when_secret_missing(monkeypatch: pytest.MonkeyPatch)
         db._supabase_user_jwt(USER_ID)
 
 
-def test_user_client_attaches_jwt_via_postgrest_auth(
-    _supabase_jwt_secret: None, monkeypatch: pytest.MonkeyPatch
+def test_user_client_attaches_jwt_in_its_own_headers(
+    _supabase_jwt_secret: None,
 ) -> None:
-    """``user_client`` must call ``client.postgrest.auth(jwt)`` exactly once
-    when called without an explicit JWT (MCP flow)."""
-    fake_client = MagicMock()
-
-    def _fake_create_client(_url: str, _key: str) -> Any:
-        return fake_client
-
-    db._base_client.cache_clear()
-    monkeypatch.setattr(db, "create_client", _fake_create_client)
-    db.user_client(USER_ID, None)
-    db._base_client.cache_clear()
-    fake_client.postgrest.auth.assert_called_once()
-    (jwt_arg,), _ = fake_client.postgrest.auth.call_args
-    payload = jwt.decode(jwt_arg, JWT_SECRET, algorithms=["HS256"], audience="authenticated")
+    """``user_client`` (MCP flow, no explicit JWT) carries the minted JWT in
+    its own ``Authorization`` header, not on a shared/mutated client."""
+    client = db.user_client(USER_ID, None)
+    auth_header = client.headers["Authorization"]
+    assert auth_header.startswith("Bearer ")
+    payload = jwt.decode(
+        auth_header.removeprefix("Bearer "),
+        JWT_SECRET,
+        algorithms=["HS256"],
+        audience="authenticated",
+    )
     assert payload["sub"] == USER_ID
 
 
-def test_user_client_passes_through_provided_jwt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_user_client_passes_through_provided_jwt() -> None:
     """``user_client(uid, jwt)`` (web flow) attaches the caller-supplied JWT verbatim."""
-    fake_client = MagicMock()
+    client = db.user_client(USER_ID, "caller-supplied-jwt")
+    assert client.headers["Authorization"] == "Bearer caller-supplied-jwt"
 
-    def _fake_create_client(_url: str, _key: str) -> Any:
-        return fake_client
 
-    db._base_client.cache_clear()
-    monkeypatch.setattr(db, "create_client", _fake_create_client)
-    db.user_client(USER_ID, "caller-supplied-jwt")
-    db._base_client.cache_clear()
-    fake_client.postgrest.auth.assert_called_once_with("caller-supplied-jwt")
+def test_user_client_returns_distinct_clients_per_call() -> None:
+    """Each call must return its own client — never a shared/cached one,
+    or concurrent requests can race and send another user's JWT (SEC-001)."""
+    first = db.user_client(USER_ID, "jwt-a")
+    second = db.user_client(USER_ID, "jwt-b")
+    assert first is not second
+    assert first.headers["Authorization"] == "Bearer jwt-a"
+    assert second.headers["Authorization"] == "Bearer jwt-b"

@@ -299,7 +299,7 @@ def test_delete_account_calls_rpc(
         rpc_response.data = None
         rpc_chain.execute.return_value = rpc_response
 
-        def _rpc(name: str) -> MagicMock:
+        def _rpc(name: str, params: dict[str, Any] | None = None) -> MagicMock:
             rpc_calls.append(name)
             return rpc_chain
 
