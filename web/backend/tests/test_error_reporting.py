@@ -38,7 +38,8 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CapturingTransport]:
     sentry_sdk.init(**{**options, "traces_sample_rate": 1.0, "transport": transport})
 
     def reject(request: httpx.Request) -> httpx.Response:
-        body = {"message": "bad", "code": "23502", "hint": None, "details": f"row ({SECRET})"}
+        row = f"row ({SECRET})"
+        body = {"message": row, "code": "23502", "hint": None, "details": row}
         return httpx.Response(400, json=body)
 
     rejecting = httpx.Client(transport=httpx.MockTransport(reject))
@@ -63,6 +64,9 @@ def test_failed_search_reports_the_error_without_content(sent: _CapturingTranspo
     assert any(f["function"] == "match_entries" for f in raised["stacktrace"]["frames"])
     assert error["request"]["method"] == "GET"
     assert error["request"]["url"].endswith("/search")
+    spans = [span for kind, item in sent.items if kind == "span" for span in item["items"]]
+    [segment] = [span for span in spans if span["is_segment"]]
+    assert segment["attributes"]["sentry.segment.name.source"]["value"] == "route"
 
 
 def test_database_filters_and_logs_are_not_reported(sent: _CapturingTransport) -> None:

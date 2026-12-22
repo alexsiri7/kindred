@@ -11,10 +11,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from typing import Any, cast
-from urllib.parse import urlsplit, urlunsplit
 
 import sentry_sdk
-from sentry_sdk.types import Event, Hint
+from sentry_sdk.types import DataCollectionUserOptions, Event, Hint
 
 _EVENT_KEYS = (
     "event_id", "timestamp", "platform", "level", "environment", "release",
@@ -27,8 +26,8 @@ _FRAME_KEYS = (
 )
 _TRACE_KEYS = ("trace_id", "span_id", "parent_span_id", "op", "status")
 _SPAN_ATTRIBUTES = (
-    "sentry.op", "sentry.origin", "sentry.span.source", "sentry.segment.id",
-    "sentry.segment.name", "sentry.environment", "sentry.release",
+    "sentry.op", "sentry.origin", "sentry.segment.id", "sentry.segment.name",
+    "sentry.segment.name.source", "sentry.environment", "sentry.release",
     "sentry.sdk.name", "sentry.sdk.version", "http.request.method",
     "http.response.status_code", "http.route", "url.path", "url.full",
     "gen_ai.operation.name", "gen_ai.request.model",
@@ -38,18 +37,6 @@ _SPAN_ATTRIBUTES = (
 
 def _pick(source: Mapping[str, Any], keys: Iterable[str]) -> dict[str, Any]:
     return {key: source[key] for key in keys if key in source}
-
-
-def _without_query(url: str) -> str:
-    parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-
-
-def _pick_with_url(source: Mapping[str, Any], keys: Iterable[str], url_key: str) -> dict[str, Any]:
-    picked = _pick(source, keys)
-    if url_key in picked:
-        picked[url_key] = _without_query(str(picked[url_key]))
-    return picked
 
 
 def _values(container: Any) -> list[dict[str, Any]]:
@@ -69,10 +56,9 @@ def _exception(source: dict[str, Any]) -> dict[str, Any]:
 def _http_breadcrumb(source: dict[str, Any]) -> dict[str, Any]:
     return {
         **_pick(source, ("type", "category", "level", "timestamp")),
-        "data": _pick_with_url(
+        "data": _pick(
             source.get("data") or {},
-            ("url", "http.request.method", "http.method", "http.response.status_code"),
-            "url",
+            ("url", "url.full", "http.request.method", "http.method", "http.response.status_code"),
         ),
     }
 
@@ -90,7 +76,7 @@ def scrub_event(event: Event, hint: Hint) -> Event | None:
         ]
     }
     if source.get("request"):
-        scrubbed["request"] = _pick_with_url(source["request"], ("method", "url"), "url")
+        scrubbed["request"] = _pick(source["request"], ("method", "url"))
     contexts = source.get("contexts") or {}
     scrubbed["contexts"] = {
         "runtime": _pick(contexts.get("runtime") or {}, ("name", "version")),
@@ -103,10 +89,10 @@ def scrub_span(span: Any, hint: Hint) -> Any:
     """``before_send_span``: keep only allowlisted attributes.
 
     The SDK sends the original span if this raises, so ``options`` also turns
-    collection off at the source.
+    collection off at the source. That switch is also what keeps query strings
+    out of the URLs kept here and in ``scrub_event``.
     """
-    attributes = _pick_with_url(span.get("attributes") or {}, _SPAN_ATTRIBUTES, "url.full")
-    return {**span, "attributes": attributes}
+    return {**span, "attributes": _pick(span.get("attributes") or {}, _SPAN_ATTRIBUTES)}
 
 
 def options(dsn: str) -> dict[str, Any]:
@@ -115,23 +101,23 @@ def options(dsn: str) -> dict[str, Any]:
     Do not add ``LoggingIntegration``: it forwards log records, which are
     neither stack traces nor request metadata and never pass ``scrub_event``.
     """
-    off = {"mode": "off"}
+    data_collection: DataCollectionUserOptions = {
+        "user_info": False,
+        "cookies": {"mode": "off"},
+        "http_headers": {"request": {"mode": "off"}},
+        "http_bodies": [],
+        "url_query_params": {"mode": "off"},
+        "gen_ai": {"inputs": False, "outputs": False},
+        "mcp": {"inputs": False, "outputs": False},
+        "database_query_data": False,
+        "queues": False,
+        "stack_frame_variables": False,
+    }
     return {
         "dsn": dsn,
         "traces_sample_rate": 0.1,
         "environment": "production",
-        "data_collection": {
-            "user_info": False,
-            "cookies": off,
-            "http_headers": {"request": off},
-            "http_bodies": [],
-            "url_query_params": off,
-            "gen_ai": {"inputs": False, "outputs": False},
-            "mcp": {"inputs": False, "outputs": False},
-            "database_query_data": False,
-            "queues": False,
-            "stack_frame_variables": False,
-        },
+        "data_collection": data_collection,
         "max_request_body_size": "never",
         "before_send": scrub_event,
         "before_send_span": scrub_span,
