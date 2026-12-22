@@ -49,6 +49,11 @@ def log_occurrence(
     if intensity is not None and not (1 <= intensity <= 5):
         raise InvalidInputError("intensity must be between 1 and 5")
 
+    entry = db.get_entry_by_id(user_id, jwt_token, entry_id)
+    if entry is None:
+        raise NotFoundError(f"entry not found: {entry_id}")
+    occurrence_date = str(entry["date"])
+
     pattern = db.find_pattern_by_name(user_id, jwt_token, pattern_name)
     if pattern is None:
         # Auto-create using the occurrence's quadrants as the initial typical shape.
@@ -63,11 +68,6 @@ def log_occurrence(
         )
     else:
         pattern_id = str(pattern["id"])
-
-    entry = db.get_entry_by_id(user_id, jwt_token, entry_id)
-    if entry is None:
-        raise NotFoundError(f"entry not found: {entry_id}")
-    occurrence_date = str(entry["date"])
 
     occurrence_id = db.insert_occurrence(
         user_id,

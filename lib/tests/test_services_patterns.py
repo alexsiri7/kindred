@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from lib import db
+from lib.errors import NotFoundError
 from lib.services import patterns as patterns_service
 
 USER_ID = "00000000-1111-2222-3333-444444444444"
@@ -94,6 +95,26 @@ def test_log_occurrence_creates_pattern_when_missing(
         "tight chest",
     )
     assert inserted["seen"] is True
+
+
+def test_log_occurrence_creates_no_pattern_when_entry_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inserted: list[Any] = []
+
+    def fake_insert_pattern(*args: Any) -> str:
+        inserted.append(args)
+        return PATTERN_ID
+
+    monkeypatch.setattr(db, "find_pattern_by_name", lambda *a: None)
+    monkeypatch.setattr(db, "insert_pattern", fake_insert_pattern)
+    monkeypatch.setattr(db, "get_entry_by_id", lambda *a: None)
+
+    with pytest.raises(NotFoundError):
+        patterns_service.log_occurrence(
+            USER_ID, None, "Sunday dread", ENTRY_ID, "t", "e", "b", "s"
+        )
+    assert inserted == []
 
 
 def test_get_pattern_raises_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
