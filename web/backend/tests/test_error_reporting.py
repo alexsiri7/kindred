@@ -54,7 +54,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CapturingTransport]:
 
 def test_failed_search_reports_the_error_without_content(sent: _CapturingTransport) -> None:
     client = TestClient(app, raise_server_exceptions=False)
-    assert client.get("/search", params={"q": SECRET}).status_code == 500
+    assert client.post("/search", json={"q": SECRET}).status_code == 500
     sentry_sdk.flush()
 
     assert SECRET not in json.dumps(sent.items)
@@ -62,7 +62,7 @@ def test_failed_search_reports_the_error_without_content(sent: _CapturingTranspo
     raised = error["exception"]["values"][-1]
     assert raised["type"] == "APIError"
     assert any(f["function"] == "match_entries" for f in raised["stacktrace"]["frames"])
-    assert error["request"]["method"] == "GET"
+    assert error["request"]["method"] == "POST"
     assert error["request"]["url"].endswith("/search")
     spans = [span for kind, item in sent.items if kind == "span" for span in item["items"]]
     [segment] = [span for span in spans if span["is_segment"]]

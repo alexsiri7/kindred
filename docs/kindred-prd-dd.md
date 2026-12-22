@@ -282,7 +282,7 @@ Read-only. Browser-only. The web app exists to give the user a window onto their
 | `/entries/:id` | Full entry: summary, mood, occurrences linked to it, expandable transcript |
 | `/patterns` | List of named patterns, sorted by `last_seen_at` |
 | `/patterns/:id` | Pattern details, all occurrences chronologically, the four "typical" quadrants |
-| `/search?q=...` | Semantic search results across entries |
+| `/search` | Semantic search results across entries. Search text is kept out of the address; old `?q=` links still work |
 | `/settings` | Timezone, transcript on/off, export all data, delete account |
 | `/connect` | "Connect Kindred to your AI assistant" page — mints connector token + per-client setup tabs (Claude Projects, ChatGPT, Gemini Gems) |
 

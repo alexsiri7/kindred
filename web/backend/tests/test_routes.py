@@ -85,7 +85,7 @@ def test_list_patterns(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> N
 
 
 def test_search_rejects_empty(client: TestClient) -> None:
-    res = client.get("/search", params={"q": "   "})
+    res = client.post("/search", json={"q": "   "})
     assert res.status_code == 400
 
 
@@ -97,7 +97,7 @@ def test_search_returns_matches(monkeypatch: pytest.MonkeyPatch, client: TestCli
         "user_client",
         lambda _uid, _jwt=None: _stub_supabase({"__rpc__": matches}),
     )
-    res = client.get("/search", params={"q": "loneliness"})
+    res = client.post("/search", json={"q": "loneliness"})
     assert res.status_code == 200
     assert res.json()[0]["entry_id"] == "e1"
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useSearchParams } from 'react-router'
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { api, type SearchHit } from '../api/client'
 
 function SearchIcon() {
@@ -22,14 +22,19 @@ function SearchIcon() {
 }
 
 export function Search() {
-  const [params, setParams] = useSearchParams()
-  const q = params.get('q') ?? ''
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [params] = useSearchParams()
+  // Search text stays in history state, never in the address: URLs reach
+  // browser history and server logs (SEC-010).
+  const q = (location.state as { q?: string } | null)?.q ?? ''
+  const linkedQ = params.get('q')
   const [inputVal, setInputVal] = useState(q)
   const [hits, setHits] = useState<SearchHit[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Sync inputVal when URL param changes
+  // Sync inputVal when the current history entry changes
   useEffect(() => {
     setInputVal(q)
   }, [q])
@@ -41,18 +46,31 @@ export function Search() {
     }
     setHits(null)
     api
-      .get<SearchHit[]>(`/search?q=${encodeURIComponent(q)}`)
+      .post<SearchHit[]>('/search', { q })
       .then(setHits)
       .catch((e: Error) => setError(e.message))
   }, [q])
+
+  // A pending search must not pull the user back here after they leave.
+  useEffect(
+    () => () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current)
+    },
+    [],
+  )
 
   const handleChange = (val: string) => {
     setInputVal(val)
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => {
       const trimmed = val.trim()
-      setParams(trimmed ? { q: trimmed } : {})
+      void navigate('/app/search', { state: { q: trimmed } })
     }, 300)
+  }
+
+  // Links saved before SEC-010 still carry ?q=; run them from a clean address.
+  if (linkedQ !== null) {
+    return <Navigate to="/app/search" replace state={{ q: linkedQ }} />
   }
 
   return (
