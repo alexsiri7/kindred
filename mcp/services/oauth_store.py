@@ -5,7 +5,7 @@ Wraps the two long-lived in-memory dicts in oauth_state:
     deleted on consumption, expired rows purged and the rest loaded at startup.
   - registered_clients (no TTL): written on /oauth/register and again on each
     login. Every write also prunes the oldest clients without a live refresh
-    token beyond the cap (009). Loaded at startup.
+    token beyond the cap (011). Loaded at startup.
 
 Uses the security-definer RPC functions from 005_oauth_token_rpcs.sql. These
 tables hold server-only OAuth state, so the RPCs are called with a dedicated
