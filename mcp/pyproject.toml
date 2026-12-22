@@ -2,6 +2,20 @@
 name = "kindred-mcp"
 version = "0.1.0"
 requires-python = ">=3.12"
+dependencies = [
+    "kindred-lib",
+    "mcp[cli]>=1.10,<2",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "python-dotenv>=1.0",
+    "python-json-logger>=3.2,<5",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+kindred-lib = { workspace = true }
 
 [tool.ruff]
 line-length = 100
