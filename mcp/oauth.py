@@ -53,6 +53,7 @@ AUTH_CODE_TTL_SECONDS = 60 * 10  # 10 minutes
 SESSION_TTL_SECONDS = 60 * 10  # 10 minutes
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
+MAX_CLIENT_NAME_LENGTH = 100
 
 WEB_APP_ORIGIN = "https://kindred.interstellarai.net"
 
@@ -197,6 +198,18 @@ def _is_valid_redirect_uri(uri: object) -> bool:
     if parts.scheme == "https":
         return bool(parts.hostname)
     return parts.scheme == "http" and (parts.hostname or "") in _LOOPBACK_HOSTS
+
+
+def _clean_client_name(name: object) -> str:
+    """A client-supplied name as one bounded line of printable text.
+
+    The name reaches the logs and the consent screen, so line breaks, control
+    characters and bidi overrides become spaces. A non-string counts as unnamed.
+    """
+    if not isinstance(name, str):
+        return ""
+    printable = "".join(c if c.isprintable() else " " for c in name)
+    return " ".join(printable.split())[:MAX_CLIENT_NAME_LENGTH]
 
 
 def _pkce_s256(verifier: str) -> str:
@@ -357,7 +370,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
             "client_id": client_id,
             "client_secret": hash_credential(client_secret),
             "redirect_uris": redirect_uris,
-            "client_name": body.get("client_name", ""),
+            "client_name": _clean_client_name(body.get("client_name")),
             "grant_types": body.get("grant_types", ["authorization_code"]),
             "response_types": body.get("response_types", ["code"]),
             "token_endpoint_auth_method": body.get(
@@ -443,12 +456,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 "expires_at": datetime.now(UTC) + timedelta(seconds=SESSION_TTL_SECONDS),
             },
         )
-        logger.info(
-            "MCP OAuth: authorize → web-app relay for client %s (flow %s… stored_keys=%r)",
-            client_id,
-            flow_key[:12],
-            [k[:8] for k in oauth_sessions],
-        )
+        logger.info("MCP OAuth: authorize → web-app relay for client %s", client_id)
         return RedirectResponse(
             url=f"{WEB_APP_ORIGIN}/mcp-auth?flow={flow_key}",
             status_code=302,
@@ -500,13 +508,6 @@ def register_routes(mcp_obj: FastMCP) -> None:
 
         flow_id = str(body.get("flow_id", ""))
         access_token = str(body.get("access_token", ""))
-
-        logger.info(
-            "MCP OAuth: code-from-session received flow_id=%r len=%d known_keys=%r",
-            flow_id[:12] if flow_id else "",
-            len(flow_id),
-            [k[:8] for k in oauth_sessions],
-        )
 
         if not flow_id or not access_token:
             return _cors_error("invalid_request", "flow_id and access_token required")

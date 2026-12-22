@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -108,6 +109,43 @@ async def test_register_keeps_only_the_secret_hash(
     assert saved[0]["client_secret"] == secret_hash
     in_memory = oauth_state.registered_clients[data["client_id"]]
     assert in_memory["client_secret"] == secret_hash
+
+
+# ---------------------------------------------------------------------------
+# client_name sanitizing (SEC-017)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        ("Café Client 2.0 (dev)", "Café Client 2.0 (dev)"),
+        ("evil\r\nINFO forged\x1b[2K\u2028line", "evil INFO forged [2K line"),
+        ("A" * 5000, "A" * 100),
+        (None, ""),
+        (["evil\nname"], ""),
+    ],
+)
+async def test_register_keeps_client_name_to_one_bounded_line(
+    client: httpx.AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    sent: object,
+    kept: str,
+) -> None:
+    saved: list[dict[str, Any]] = []
+    monkeypatch.setattr(oauth, "save_registered_client", lambda _cid, e: saved.append(e))
+    with caplog.at_level(logging.INFO, logger="oauth"):
+        res = await client.post(
+            "/oauth/register",
+            json={"client_name": sent, "redirect_uris": ["https://example.com/cb"]},
+        )
+    assert res.status_code == 201
+    assert res.json()["client_name"] == kept
+    assert saved[0]["client_name"] == kept
+    messages = [rec.getMessage() for rec in caplog.records if rec.name == "oauth"]
+    assert messages
+    assert all(len(m.splitlines()) == 1 and len(m) < 250 for m in messages)
 
 
 # ---------------------------------------------------------------------------

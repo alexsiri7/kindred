@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import secrets
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -97,6 +98,36 @@ async def test_authorize_redirects_to_web_app_relay(client: httpx.AsyncClient) -
     assert flow_key in oauth_state.oauth_sessions
     assert oauth_state.oauth_sessions[flow_key]["client_state"] == "client-state-123"
     assert oauth_state.oauth_sessions[flow_key]["redirect_uri"] == "https://app/cb"
+
+
+async def test_flow_keys_stay_out_of_the_logs(
+    client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    oauth_state.oauth_sessions["in-flight-key-of-another-user"] = {
+        "expires_at": datetime.now(UTC) + timedelta(minutes=5)
+    }
+    cid = await _register(client)
+    _v, challenge = _pkce_pair()
+    with caplog.at_level(logging.DEBUG):
+        res = await client.get(
+            "/oauth/authorize",
+            params={
+                "client_id": cid,
+                "redirect_uri": "https://app/cb",
+                "code_challenge": challenge,
+            },
+            follow_redirects=False,
+        )
+        flow_key = parse_qs(urlparse(res.headers["location"]).query)["flow"][0]
+        with patch("oauth._verify_supabase_token", return_value={"id": USER_ID}):
+            done = await client.post(
+                "/oauth/code-from-session",
+                json={"flow_id": flow_key, "access_token": "supabase-token"},
+            )
+    assert done.status_code == 200
+    assert cid in caplog.text
+    assert flow_key[:8] not in caplog.text
+    assert "in-fligh" not in caplog.text
 
 
 async def test_authorize_rejects_unknown_redirect_uri(client: httpx.AsyncClient) -> None:
