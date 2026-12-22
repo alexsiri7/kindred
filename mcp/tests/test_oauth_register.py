@@ -71,7 +71,9 @@ async def test_register_assigns_distinct_client_ids(client: httpx.AsyncClient) -
 async def test_register_supplies_defaults_for_omitted_fields(
     client: httpx.AsyncClient,
 ) -> None:
-    res = await client.post("/oauth/register", json={})
+    res = await client.post(
+        "/oauth/register", json={"redirect_uris": ["https://example.com/cb"]}
+    )
     assert res.status_code == 201
     data = res.json()
     assert data["grant_types"] == ["authorization_code"]
@@ -91,3 +93,41 @@ async def test_register_persists_to_db(
     )
     assert res.status_code == 201
     assert saved == [res.json()["client_id"]]
+
+
+# ---------------------------------------------------------------------------
+# redirect_uri validation (SEC-003 / SEC-004)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "redirect_uris",
+    [
+        ["javascript:alert(1)//"],
+        ["data:text/html,x"],
+        ["http://evil.example/cb"],
+        "https://a.example/cb",  # a string, not a list
+        [],
+        ["https://a.example/cb#frag"],
+    ],
+)
+async def test_register_rejects_invalid_redirect_uris(
+    client: httpx.AsyncClient, redirect_uris: object
+) -> None:
+    res = await client.post(
+        "/oauth/register",
+        json={"client_name": "x", "redirect_uris": redirect_uris},
+    )
+    assert res.status_code == 400
+    assert res.json()["error"] == "invalid_redirect_uri"
+
+
+async def test_register_accepts_https_and_loopback_http(client: httpx.AsyncClient) -> None:
+    res = await client.post(
+        "/oauth/register",
+        json={
+            "client_name": "x",
+            "redirect_uris": ["https://a.example/cb", "http://127.0.0.1:33418/cb"],
+        },
+    )
+    assert res.status_code == 201
