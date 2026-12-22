@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from lib.errors import InvalidInputError
 from lib.services import entries as entries_service
 
 from auth import get_current_user
@@ -17,9 +18,14 @@ def list_entries(
     limit: int = 20,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    return entries_service.list_recent_entries(
-        user["user_id"], user["jwt"], limit=limit
-    )
+    try:
+        return entries_service.list_recent_entries(
+            user["user_id"], user["jwt"], limit=limit
+        )
+    except InvalidInputError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
 
 @router.get("/{entry_id}")

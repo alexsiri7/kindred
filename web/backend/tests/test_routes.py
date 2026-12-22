@@ -9,9 +9,11 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 from lib import db, embeddings
+from lib.rate_limit import RateLimiter
 
 from auth import get_current_user
 from main import app
+from routes import search as search_route
 
 USER_ID = "11111111-2222-3333-4444-555555555555"
 USER = {
@@ -100,6 +102,46 @@ def test_search_returns_matches(monkeypatch: pytest.MonkeyPatch, client: TestCli
     res = client.post("/search", json={"q": "loneliness"})
     assert res.status_code == 200
     assert res.json()[0]["entry_id"] == "e1"
+
+
+def test_out_of_bounds_requests_are_rejected(client: TestClient) -> None:
+    listing = client.get("/entries", params={"limit": 51})
+    assert listing.status_code == 400
+    assert "between 0 and 50" in listing.json()["detail"]
+
+    text = "private words " * 200
+    search = client.post("/search", json={"q": text})
+    assert search.status_code == 400
+    assert "private words" not in search.text
+
+
+def test_search_is_rate_limited_per_user(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    embedded: list[str] = []
+
+    def embed(text: str) -> list[float]:
+        embedded.append(text)
+        return [0.1]
+
+    monkeypatch.setattr(embeddings, "embed", embed)
+    monkeypatch.setattr(db, "user_client", lambda _uid, _jwt=None: _stub_supabase({}))
+    allowed = search_route.SEARCHES_PER_MIN
+    monkeypatch.setattr(
+        search_route,
+        "_limiter",
+        RateLimiter(global_per_min=allowed, per_tool={}, disabled=False),
+    )
+
+    for _ in range(allowed):
+        assert client.post("/search", json={"q": "loneliness"}).status_code == 200
+    denied = client.post("/search", json={"q": "loneliness"})
+    assert denied.status_code == 429
+    assert 1 <= int(denied.headers["Retry-After"]) <= 60
+    assert len(embedded) == allowed
+
+    app.dependency_overrides[get_current_user] = lambda: {**USER, "user_id": "another-user"}
+    assert client.post("/search", json={"q": "loneliness"}).status_code == 200
 
 
 def test_settings_patch_accepts_crisis_ack(

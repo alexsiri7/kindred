@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router'
-import { api, type SearchHit } from '../api/client'
+import { api, ApiError, type SearchHit } from '../api/client'
 
 function SearchIcon() {
   return (
@@ -19,6 +19,15 @@ function SearchIcon() {
       <path d="M21 21l-5-5" />
     </svg>
   )
+}
+
+// MAX_QUERY_LENGTH in lib/services/entries.py; the server rejects anything longer.
+const MAX_QUERY_LENGTH = 2000
+
+function errorText(e: Error) {
+  return e instanceof ApiError && e.status === 429
+    ? 'Too many searches. Wait a minute, then search again.'
+    : e.message
 }
 
 export function Search() {
@@ -40,15 +49,24 @@ export function Search() {
   }, [q])
 
   useEffect(() => {
+    setError(null)
     if (!q.trim()) {
       setHits([])
       return
     }
     setHits(null)
+    let current = true
     api
       .post<SearchHit[]>('/search', { q })
-      .then(setHits)
-      .catch((e: Error) => setError(e.message))
+      .then((found) => {
+        if (current) setHits(found)
+      })
+      .catch((e: Error) => {
+        if (current) setError(errorText(e))
+      })
+    return () => {
+      current = false
+    }
   }, [q])
 
   // A pending search must not pull the user back here after they leave.
@@ -101,6 +119,7 @@ export function Search() {
         <input
           value={inputVal}
           onChange={(e) => handleChange(e.target.value)}
+          maxLength={MAX_QUERY_LENGTH}
           placeholder="What are you looking for?"
           autoFocus
         />
@@ -110,7 +129,7 @@ export function Search() {
       </div>
 
       {error && <p style={{ color: 'var(--rust)' }}>{error}</p>}
-      {hits === null && q && <p style={{ color: 'var(--ink-3)' }}>Searching…</p>}
+      {hits === null && q && !error && <p style={{ color: 'var(--ink-3)' }}>Searching…</p>}
 
       {!q && hits !== null && (
         <div
