@@ -26,6 +26,7 @@ from supabase import Client, create_client
 from lib.settings import settings
 
 _USER_JWT_TTL = timedelta(minutes=5)
+_EXPORT_PAGE_SIZE = 500
 
 
 def _supabase_user_jwt(user_id: str) -> str:
@@ -431,6 +432,68 @@ def list_occurrences_for_entry(
 
 
 # ---------------------------------------------------------------------------
+# data export
+# ---------------------------------------------------------------------------
+def fetch_all_rows(
+    user_id: str,
+    jwt_token: str | None,
+    table: str,
+    columns: str = "*",
+    key: str = "id",
+) -> list[dict[str, Any]]:
+    """Every row the user owns in ``table``, however many there are.
+
+    PostgREST cuts a response at its ``max-rows`` without an error. Each page
+    therefore also asks how many rows were left to read, and only a page that
+    holds all of them ends the loop. Paging by ``key`` (unique, and never
+    updated) rather than by offset means a concurrent write cannot make it skip
+    or repeat a row. Raises ``RuntimeError`` rather than return a partial list.
+    """
+    rows: list[dict[str, Any]] = []
+    while True:
+        query = (
+            _table(user_id, jwt_token, table)
+            .select(columns, count="exact")
+            .eq("user_id", user_id)
+        )
+        if rows:
+            query = query.gt(key, rows[-1][key])
+        res = query.order(key).limit(_EXPORT_PAGE_SIZE).execute()
+        page = list(res.data or [])
+        rows += page
+        if res.count is not None and len(page) >= res.count:
+            return rows
+        if res.count is None or not page:
+            raise RuntimeError(f"could not read every row of {table}")
+
+
+def list_oauth_grants(user_id: str, jwt_token: str | None) -> list[dict[str, Any]]:
+    """The user's OAuth grants, without token values, via a security-definer RPC.
+
+    The RPC returns one JSON array, so ``max-rows`` does not apply to it.
+    """
+    res = user_client(user_id, jwt_token).rpc("my_oauth_grants", {}).execute()
+    return cast(list[dict[str, Any]], res.data)
+
+
+def get_auth_user(jwt_token: str) -> dict[str, Any]:
+    """The caller's own account record from GoTrue's GET /auth/v1/user.
+
+    Unlike the JWT claims, which are fixed when the token is issued, this is
+    the stored state. GoTrue leaves password hashes and tokens out of it.
+    """
+    resp = _http().get(
+        f"{settings.supabase_url.rstrip('/')}/auth/v1/user",
+        headers={
+            "apikey": settings.supabase_anon_key,
+            "Authorization": f"Bearer {jwt_token}",
+        },
+    )
+    resp.raise_for_status()
+    return cast(dict[str, Any], resp.json())
+
+
+# ---------------------------------------------------------------------------
 # auth.users metadata (GoTrue self-service)
 # ---------------------------------------------------------------------------
 async def update_user_metadata(
@@ -459,7 +522,9 @@ async def update_user_metadata(
 __all__ = [
     "anon_client",
     "delete_entry",
+    "fetch_all_rows",
     "find_pattern_by_name",
+    "get_auth_user",
     "get_entry_by_date",
     "get_entry_by_id",
     "get_pattern",
@@ -467,6 +532,7 @@ __all__ = [
     "insert_entry",
     "insert_occurrence",
     "insert_pattern",
+    "list_oauth_grants",
     "list_occurrences",
     "list_occurrences_for_entry",
     "list_patterns",

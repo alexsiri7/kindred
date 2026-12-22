@@ -19,6 +19,8 @@ from lib import db
 from lib.settings import settings as lib_settings
 
 TOKEN_BYTES = 32
+# Everything but ``token``, which holds the credential's hash.
+TOKEN_METADATA_COLUMNS = "id,created_at,last_used_at,expires_at,revoked_at"
 
 
 def mint_token(user_id: str, jwt_token: str) -> dict[str, Any]:
@@ -75,7 +77,7 @@ def list_tokens(user_id: str, jwt_token: str) -> list[dict[str, Any]]:
     res = (
         db.user_client(user_id, jwt_token)
         .table("connector_tokens")
-        .select("id, created_at, last_used_at, expires_at, revoked_at")
+        .select(TOKEN_METADATA_COLUMNS)
         .eq("user_id", user_id)
         .order("created_at", desc=True)
         .execute()

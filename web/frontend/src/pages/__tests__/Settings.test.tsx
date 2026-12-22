@@ -212,3 +212,35 @@ describe('Settings — delete account', () => {
     )
   })
 })
+
+describe('Settings — export', () => {
+  const createObjectURL = vi.fn()
+
+  beforeEach(() => {
+    apiGet.mockReset()
+    createObjectURL.mockReset()
+    // jsdom has no URL.createObjectURL.
+    Object.assign(URL, { createObjectURL })
+  })
+
+  afterEach(() => {
+    Reflect.deleteProperty(URL, 'createObjectURL')
+  })
+
+  it('says so and downloads nothing when the export fails', async () => {
+    mockEndpoints([]) // GET /export rejects
+    render(<Settings />)
+
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Export as JSON/i }),
+    )
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /nothing was downloaded/i,
+    )
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('heading', { name: /^Settings$/i }),
+    ).toBeInTheDocument()
+  })
+})
