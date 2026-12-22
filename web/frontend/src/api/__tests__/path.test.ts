@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { pathSegment } from '../path'
 
 describe('pathSegment', () => {
-  it.each(['.', '..', '%2e%2e', '../export', '..\\export', 'x?y=1', 'x#y'])(
-    'keeps %j inside its own segment once the URL is parsed',
+  it.each(['.', '..', '%2e%2e', '../export', '..\\export', '/', './', '../', 'x?y=1', 'x#y'])(
+    'keeps %j inside its own segment once the server decodes the path',
     (id) => {
       const url = new URL(`http://api.test/tokens/${pathSegment(id)}/revoke`)
-      expect(url.pathname).toMatch(/^\/tokens\/[^/]+\/revoke$/)
+      expect(decodeURIComponent(url.pathname)).toMatch(/^\/tokens\/[^/]+\/revoke$/)
       expect(url.search + url.hash).toBe('')
     },
   )

@@ -52,7 +52,7 @@ describe('EntryDetail', () => {
     vi.mocked(api.get).mockResolvedValueOnce(sampleEntry)
     renderDetail('/app/entries/..%2Fexport')
     await waitFor(() =>
-      expect(vi.mocked(api.get)).toHaveBeenLastCalledWith('/entries/..%2Fexport'),
+      expect(vi.mocked(api.get)).toHaveBeenLastCalledWith('/entries/%252E%252E%252Fexport'),
     )
   })
 

@@ -64,7 +64,7 @@ describe('PatternDetail', () => {
     vi.mocked(api.get).mockResolvedValueOnce(samplePattern)
     renderDetail('/app/patterns/..%2Fexport')
     await waitFor(() =>
-      expect(vi.mocked(api.get)).toHaveBeenLastCalledWith('/patterns/..%2Fexport'),
+      expect(vi.mocked(api.get)).toHaveBeenLastCalledWith('/patterns/%252E%252E%252Fexport'),
     )
   })
 
