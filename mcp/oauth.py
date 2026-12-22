@@ -34,6 +34,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from oauth_state import (
+    Entry,
     auth_codes,
     cleanup_and_get,
     cleanup_and_pop,
@@ -153,6 +154,24 @@ def _authenticate_client(request: Request, form: Any, bound_client_id: str) -> N
         raise _invalid_client("Client authentication required")
     if not secrets.compare_digest(presented_secret, expected_secret):
         raise _invalid_client("Client authentication failed")
+
+
+def _authenticate_and_consume(
+    request: Request, form: Any, store: dict[str, Entry], key: str, not_found: str
+) -> Entry:
+    """Authenticate the client bound to ``store[key]``, then consume the entry.
+
+    Authenticating before the pop means a failed attempt does not burn a valid
+    authorization code or refresh token.
+    """
+    pending = cleanup_and_get(store, key)
+    if not pending:
+        raise HTTPException(status_code=400, detail=not_found)
+    _authenticate_client(request, form, str(pending.get("client_id", "")))
+    entry = cleanup_and_pop(store, key)
+    if not entry:
+        raise HTTPException(status_code=400, detail=not_found)
+    return entry
 
 
 def _pkce_s256(verifier: str) -> str:
@@ -468,15 +487,9 @@ def register_routes(mcp_obj: FastMCP) -> None:
             refresh_token = str(form.get("refresh_token", ""))
             if not refresh_token:
                 raise HTTPException(status_code=400, detail="refresh_token is required")
-            # Authenticate the client before consuming the token, so a failed
-            # attempt does not burn a valid refresh token.
-            existing = cleanup_and_get(refresh_tokens, refresh_token)
-            if not existing:
-                raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
-            _authenticate_client(request, form, str(existing.get("client_id", "")))
-            session = cleanup_and_pop(refresh_tokens, refresh_token)
-            if not session:
-                raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
+            session = _authenticate_and_consume(
+                request, form, refresh_tokens, refresh_token, "Invalid or expired refresh_token"
+            )
             delete_refresh_token(refresh_token)
             return _issue_token_response(
                 session["user_id"],
@@ -492,14 +505,9 @@ def register_routes(mcp_obj: FastMCP) -> None:
         redirect_uri = str(form.get("redirect_uri", ""))
         code_verifier = str(form.get("code_verifier", ""))
 
-        # As with refresh tokens, authenticate before consuming the code.
-        pending = cleanup_and_get(auth_codes, code)
-        if not pending:
-            raise HTTPException(status_code=400, detail="Invalid or expired authorization code")
-        _authenticate_client(request, form, str(pending.get("client_id", "")))
-        session = cleanup_and_pop(auth_codes, code)
-        if not session:
-            raise HTTPException(status_code=400, detail="Invalid or expired authorization code")
+        session = _authenticate_and_consume(
+            request, form, auth_codes, code, "Invalid or expired authorization code"
+        )
         if redirect_uri != session["redirect_uri"]:
             raise HTTPException(status_code=400, detail="redirect_uri mismatch")
 
