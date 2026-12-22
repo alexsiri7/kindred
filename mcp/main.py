@@ -367,6 +367,19 @@ def with_rate_limit(app: ASGIApp, limiter: RateLimiter | None = None) -> ASGIApp
     return wrapper
 
 
+def _truncate_to_cap(loaded: dict, cap: int, kind: str, sort_key: Any = None) -> dict:
+    if len(loaded) > cap:
+        logger.warning(
+            "oauth_store: loaded %d %s from DB, exceeds cap %d — truncating",
+            len(loaded),
+            kind,
+            cap,
+        )
+        items = sorted(loaded.items(), key=sort_key, reverse=True) if sort_key else list(loaded.items())
+        loaded = dict(items[:cap])
+    return loaded
+
+
 def build_app() -> ASGIApp:
     # Eagerly validate the per-tool config so a malformed
     # MCP_RATE_LIMIT_PER_TOOL fails the process at startup rather than
@@ -375,30 +388,17 @@ def build_app() -> ASGIApp:
     # instance still resolves lazily on first request.
     rate_limit._parse_per_tool_config(settings.mcp_rate_limit_per_tool)
     # Hydrate in-memory state from DB before _proactive_refresh() runs (issue #125)
-    loaded_tokens = load_refresh_tokens()
-    if len(loaded_tokens) > oauth_state.MAX_ENTRIES_PER_DICT:
-        logger.warning(
-            "oauth_store: loaded %d refresh tokens from DB, exceeds cap %d — truncating",
-            len(loaded_tokens),
-            oauth_state.MAX_ENTRIES_PER_DICT,
-        )
-        loaded_tokens = dict(
-            sorted(
-                loaded_tokens.items(),
-                key=lambda kv: kv[1].get("expires_at") or "",
-                reverse=True,
-            )[: oauth_state.MAX_ENTRIES_PER_DICT]
-        )
+    loaded_tokens = _truncate_to_cap(
+        load_refresh_tokens(),
+        oauth_state.MAX_ENTRIES_PER_DICT,
+        "refresh tokens",
+        sort_key=lambda kv: kv[1].get("expires_at") or "",
+    )
     oauth_state.refresh_tokens.update(loaded_tokens)
 
-    loaded_clients = load_registered_clients()
-    if len(loaded_clients) > oauth_state.MAX_ENTRIES_PER_DICT:
-        logger.warning(
-            "oauth_store: loaded %d registered clients from DB, exceeds cap %d — truncating",
-            len(loaded_clients),
-            oauth_state.MAX_ENTRIES_PER_DICT,
-        )
-        loaded_clients = dict(list(loaded_clients.items())[: oauth_state.MAX_ENTRIES_PER_DICT])
+    loaded_clients = _truncate_to_cap(
+        load_registered_clients(), oauth_state.MAX_ENTRIES_PER_DICT, "registered clients"
+    )
     oauth_state.registered_clients.update(loaded_clients)
     _proactive_refresh()
     return with_user_context(with_rate_limit(mcp.streamable_http_app()))
