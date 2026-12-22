@@ -203,11 +203,12 @@ async def test_reloaded_clients_are_evicted_oldest_first(
     monkeypatch: pytest.MonkeyPatch, small_cap: None
 ) -> None:
     # The load puts clients with a live refresh token first, whatever their age.
+    # The oldest sits mid-load so that neither load order nor its reverse evicts it.
     loaded = {
         cid: {"client_id": cid, "redirect_uris": [REDIRECT_URI], "created_at": created_at}
         for cid, created_at in (
-            ("oldest", "2026-01-01T00:00:00+00:00"),
             ("newest", "2026-03-01T00:00:00+00:00"),
+            ("oldest", "2026-01-01T00:00:00+00:00"),
             ("middle", "2026-02-01T00:00:00+00:00"),
         )
     }
