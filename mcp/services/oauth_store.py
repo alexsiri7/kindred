@@ -83,10 +83,12 @@ def save_refresh_token(token: str, entry: dict[str, Any]) -> None:
 def delete_refresh_token(token: str) -> bool:
     """Delete a refresh token on consumption (token rotation).
 
-    Returns False when the DB held no row for the token: the grant was revoked
-    behind this process's in-memory store, e.g. by the account-deletion
-    cascade. A DB failure returns True, so the server keeps working from
-    in-memory state like every other persistence call here.
+    Returns False when the DB held no row for the token, and the caller must
+    refuse the grant. Either it was revoked behind this process's in-memory
+    store (the account-deletion cascade), or ``save_refresh_token`` failed when
+    it was issued; the two are indistinguishable here, so a live user in the
+    second case has to re-authorise. If this delete itself fails, returns True
+    so the server keeps working from in-memory state.
     """
     try:
         res = _client().rpc("delete_oauth_refresh_token", {"p_token": token}).execute()

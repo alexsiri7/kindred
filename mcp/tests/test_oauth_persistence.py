@@ -90,7 +90,7 @@ def test_delete_refresh_token_on_consumption(mock_client) -> None:
 def test_delete_refresh_token_reports_whether_row_existed(
     mock_client, deleted: bool, expected: bool
 ) -> None:
-    """A token with no DB row was revoked out-of-band (account deletion cascade)."""
+    """The caller refuses a token with no DB row, so its absence must be reported."""
     from services.oauth_store import delete_refresh_token
 
     mock_client().rpc().execute.return_value = MagicMock(data=deleted)
