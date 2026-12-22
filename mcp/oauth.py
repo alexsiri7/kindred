@@ -119,28 +119,32 @@ def _client_credentials(request: Request, form: Any) -> tuple[str, str]:
     return str(form.get("client_id", "") or ""), str(form.get("client_secret", "") or "")
 
 
-def _authenticate_refresh_client(request: Request, form: Any, token_client_id: str) -> None:
-    """Authenticate the client presenting a refresh token (OAuth 2.1 §4.3.1).
+def _authenticate_client(request: Request, form: Any, bound_client_id: str) -> None:
+    """Authenticate the client redeeming an authorization code or refresh token.
 
-    - The client the token was issued to must still be registered.
+    ``bound_client_id`` is the client the code or token was issued to
+    (OAuth 2.1 §4.1.3, §4.3.1).
+
+    - That client must still be registered.
     - Confidential clients (client_secret_post / client_secret_basic) must
       present their client_id and client_secret.
     - Public clients (token_endpoint_auth_method="none") cannot authenticate;
-      the refresh token is sender-bound only by rotation. If they send a
-      client_id it must match the token's client.
+      the grant is protected by PKCE or refresh-token rotation. If they send a
+      client_id it must match the bound client.
     """
     presented_id, presented_secret = _client_credentials(request, form)
-    client = registered_clients.get(token_client_id)
+    client = registered_clients.get(bound_client_id)
     if not client:
         raise _invalid_client("Unknown client")
-    if presented_id and not secrets.compare_digest(presented_id, token_client_id):
-        raise HTTPException(status_code=400, detail="refresh_token was not issued to this client")
+    if presented_id and not secrets.compare_digest(presented_id, bound_client_id):
+        raise HTTPException(status_code=400, detail="Grant was not issued to this client")
 
     method = client.get("token_endpoint_auth_method", "client_secret_post")
     if method not in _CONFIDENTIAL_AUTH_METHODS:
         if not presented_id:
             logger.info(
-                "MCP OAuth: refresh for public client %s without client_id", token_client_id
+                "MCP OAuth: token request for public client %s without client_id",
+                bound_client_id,
             )
         return
 
@@ -469,7 +473,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
             existing = cleanup_and_get(refresh_tokens, refresh_token)
             if not existing:
                 raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
-            _authenticate_refresh_client(request, form, str(existing.get("client_id", "")))
+            _authenticate_client(request, form, str(existing.get("client_id", "")))
             session = cleanup_and_pop(refresh_tokens, refresh_token)
             if not session:
                 raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
@@ -486,9 +490,13 @@ def register_routes(mcp_obj: FastMCP) -> None:
 
         code = str(form.get("code", ""))
         redirect_uri = str(form.get("redirect_uri", ""))
-        client_id = str(form.get("client_id", ""))
         code_verifier = str(form.get("code_verifier", ""))
 
+        # As with refresh tokens, authenticate before consuming the code.
+        pending = cleanup_and_get(auth_codes, code)
+        if not pending:
+            raise HTTPException(status_code=400, detail="Invalid or expired authorization code")
+        _authenticate_client(request, form, str(pending.get("client_id", "")))
         session = cleanup_and_pop(auth_codes, code)
         if not session:
             raise HTTPException(status_code=400, detail="Invalid or expired authorization code")
@@ -504,6 +512,6 @@ def register_routes(mcp_obj: FastMCP) -> None:
         return _issue_token_response(
             session["user_id"],
             session.get("email"),
-            client_id or session.get("client_id", ""),
+            session["client_id"],
             session.get("scope", "mcp"),
         )
