@@ -2,7 +2,9 @@
 
 Four bounded dicts back the seven endpoints in ``oauth.py``. Expired entries
 are lazily purged on every store/retrieve, and each dict is hard-capped at
-``MAX_ENTRIES_PER_DICT`` to avoid unbounded growth. Long-lived stores
+``MAX_ENTRIES_PER_DICT`` to avoid unbounded growth. At the cap, the stores an
+unauthenticated caller can fill (``oauth_sessions``, ``registered_clients``)
+evict their oldest unused entry; the others raise ``StoreFullError``. Long-lived stores
 (``refresh_tokens`` and ``registered_clients``) are persisted to Supabase
 and hydrated at startup (see ``services/oauth_store.py``).
 """
@@ -71,7 +73,7 @@ def _cleanup_expired(store: dict[str, Entry]) -> None:
 
     Entries may store ``expires_at`` as either a timezone-aware ``datetime``
     or a ``float`` (Unix epoch). Entries without ``expires_at`` (e.g.
-    registered clients) are never evicted by this function.
+    registered clients) are never removed by this function.
     """
     now_ts = time.time()
     now_dt = datetime.now(UTC)
@@ -83,7 +85,27 @@ def _cleanup_expired(store: dict[str, Entry]) -> None:
 
 
 class StoreFullError(Exception):
-    """Raised when a bounded dict exceeds MAX_ENTRIES_PER_DICT after cleanup."""
+    """Raised when a bounded dict is at MAX_ENTRIES_PER_DICT with nothing evictable."""
+
+
+def _evictable_key(store: dict[str, Entry]) -> str | None:
+    """Oldest entry an unauthenticated caller could have created, if any.
+
+    Auth codes and refresh tokens require a verified user, so a client one of
+    them refers to is in real use and is kept. Caller holds ``_state_lock``.
+
+    Expired grants are purged first: they no longer protect their client, as in
+    the persisted table's own pruning.
+    """
+    if store is oauth_sessions:
+        return next(iter(store), None)
+    if store is registered_clients:
+        granted: set[Any] = set()
+        for grants in (auth_codes, refresh_tokens):
+            _cleanup_expired(grants)
+            granted.update(entry.get("client_id") for entry in grants.values())
+        return next((client_id for client_id in store if client_id not in granted), None)
+    return None
 
 
 def cleanup_and_store(store: dict[str, Entry], key: str, value: Entry) -> None:
@@ -91,7 +113,11 @@ def cleanup_and_store(store: dict[str, Entry], key: str, value: Entry) -> None:
     with _state_lock:
         _cleanup_expired(store)
         if len(store) >= MAX_ENTRIES_PER_DICT:
-            raise StoreFullError(f"OAuth state store is full ({MAX_ENTRIES_PER_DICT} entries)")
+            victim = _evictable_key(store)
+            if victim is None:
+                raise StoreFullError(f"OAuth state store is full ({MAX_ENTRIES_PER_DICT} entries)")
+            del store[victim]
+            logger.warning("oauth_state: store full, evicted oldest unused entry")
         store[key] = value
 
 

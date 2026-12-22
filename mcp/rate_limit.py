@@ -1,4 +1,4 @@
-"""Per-user rate limiting for the MCP server (#42).
+"""Rate limiting for the MCP server: per user (#42) and per source address (#149).
 
 Without a cap a single client could drive unbounded ``search_entries`` calls
 (Requesty embed + pgvector RPC) — a real cost and abuse risk in a multi-user
@@ -7,6 +7,10 @@ from the MCP settings: one global bucket per user covers all tool
 invocations, plus optional per-tool buckets (default: ``search_entries``
 10/min) for the expensive paths. Breaches surface as HTTP 429 with
 ``Retry-After`` from the ASGI middleware in ``main.py``.
+
+The unauthenticated OAuth endpoints that create server state have no user to
+key on, so ``oauth_limiter`` applies the same ``RateLimiter`` with the source
+address as the user and the path as the tool.
 
 Constraint on body buffering: the middleware assumes JSON-RPC request bodies
 (``json_response=True``, ``stateless_http=True`` on FastMCP today). A
@@ -49,7 +53,11 @@ def _parse_per_tool_config(raw: str) -> dict[str, int]:
     return out
 
 
+# Only the public endpoints that let an unauthenticated caller create state.
+OAUTH_PER_SOURCE_PER_MIN = {"/oauth/register": 10, "/oauth/authorize": 30}
+
 _instance: RateLimiter | None = None
+_oauth_instance: RateLimiter | None = None
 
 
 def build_default() -> RateLimiter:
@@ -69,7 +77,20 @@ def default_limiter() -> RateLimiter:
     return _instance
 
 
+def oauth_limiter() -> RateLimiter:
+    """Lazily build (and cache) the per-source limiter for public OAuth paths."""
+    global _oauth_instance
+    if _oauth_instance is None:
+        _oauth_instance = RateLimiter(
+            global_per_min=0,
+            per_tool=OAUTH_PER_SOURCE_PER_MIN,
+            disabled=settings.mcp_rate_limit_disabled,
+        )
+    return _oauth_instance
+
+
 def reset_for_tests() -> None:
-    """Drop the cached default limiter so the next call re-reads settings."""
-    global _instance
+    """Drop the cached limiters so the next call re-reads settings."""
+    global _instance, _oauth_instance
     _instance = None
+    _oauth_instance = None
