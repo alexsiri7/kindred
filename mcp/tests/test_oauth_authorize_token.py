@@ -105,6 +105,26 @@ async def test_authorize_redirects_to_web_app_relay(client: httpx.AsyncClient) -
     assert oauth_state.oauth_sessions[flow_key]["redirect_uri"] == "https://app/cb"
 
 
+@pytest.mark.parametrize("unset", ["secret_key", "mcp_base_url"])
+async def test_authorize_without_jwt_config_starts_no_flow(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, unset: str
+) -> None:
+    cid = await _register(client)
+    monkeypatch.setattr(settings_module.settings, unset, "")
+    _v, challenge = _pkce_pair()
+    res = await client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": cid,
+            "redirect_uri": "https://app/cb",
+            "code_challenge": challenge,
+        },
+        follow_redirects=False,
+    )
+    assert res.status_code == 501
+    assert not oauth_state.oauth_sessions
+
+
 async def test_flow_keys_stay_out_of_the_logs(
     client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -308,10 +328,11 @@ async def test_issued_token_authenticates(
     assert resolve_user_id_from_jwt(res.json()["access_token"]) == USER_ID
 
 
-async def test_token_without_base_url_keeps_the_code(
-    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("unset", ["secret_key", "mcp_base_url"])
+async def test_token_without_jwt_config_keeps_the_code(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, unset: str
 ) -> None:
-    monkeypatch.setattr(settings_module.settings, "mcp_base_url", "")
+    monkeypatch.setattr(settings_module.settings, unset, "")
     verifier, _ = _pkce_pair()
     _seed_auth_code(code="ac-nb", verifier=verifier, redirect_uri="https://app/cb")
     res = await client.post("/oauth/token", data=_auth_code_form("ac-nb", verifier))
