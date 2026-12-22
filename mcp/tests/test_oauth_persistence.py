@@ -107,6 +107,16 @@ def test_delete_refresh_token_db_failure_raises(mock_client) -> None:
         delete_refresh_token("rt-old")
 
 
+@patch("services.oauth_store._client")
+def test_revoke_refresh_token_family_db_failure_raises(mock_client) -> None:
+    """The caller must log that the revoked token returns on restart."""
+    from services.oauth_store import StoreUnavailableError, revoke_refresh_token_family
+
+    mock_client().rpc().execute.side_effect = RuntimeError("DB down")
+    with pytest.raises(StoreUnavailableError):
+        revoke_refresh_token_family("family-hash")
+
+
 def test_delete_refresh_token_without_persistence_keeps_grant(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
