@@ -113,7 +113,7 @@ def delete_refresh_token(token: str) -> bool:
         logger.exception(
             "oauth_store: failed to delete refresh token %s — "
             "token may be replayable after restart; consider manual cleanup",
-            token[:8],
+            hash_credential(token)[:8],
         )
         return True
     return res.data is not False

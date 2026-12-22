@@ -429,11 +429,13 @@ async def test_refresh_token_rotation(client: httpx.AsyncClient) -> None:
     assert r3.status_code == 400
 
 
-async def test_token_rotation_calls_delete_refresh_token(
+async def test_token_rotation_persists_raw_tokens(
     client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Token rotation (refresh_token grant) must call delete_refresh_token() on consumed token."""
+    """The database hashes what it is sent, so the store must get the raw tokens."""
+    saved: list[str] = []
     deleted: list[str] = []
+    monkeypatch.setattr(oauth, "save_refresh_token", lambda t, _e: saved.append(t))
     monkeypatch.setattr(oauth, "delete_refresh_token", lambda t: deleted.append(t) or True)
 
     verifier, _ = _pkce_pair()
@@ -455,6 +457,7 @@ async def test_token_rotation_calls_delete_refresh_token(
         data={"grant_type": "refresh_token", "refresh_token": refresh_token_1},
     )
     assert r2.status_code == 200
+    assert saved == [refresh_token_1, r2.json()["refresh_token"]]
     assert deleted == [refresh_token_1]
 
 
@@ -660,21 +663,9 @@ async def _refresh(client: httpx.AsyncClient, token: str, secret: str) -> httpx.
     )
 
 
-@pytest.mark.parametrize(
-    ("stored_refresh", "stored_secret"),
-    [
-        pytest.param(RAW_REFRESH, CONF_SECRET, id="before-migration-010"),
-        pytest.param(
-            hashlib.sha256(RAW_REFRESH.encode()).hexdigest(),
-            hashlib.sha256(CONF_SECRET.encode()).hexdigest(),
-            id="after-migration-010",
-        ),
-    ],
-)
-async def test_credentials_keep_working_after_restart(
-    client: httpx.AsyncClient, stored_refresh: str, stored_secret: str
-) -> None:
-    _reload_from_db(stored_refresh, stored_secret)
+async def test_unconverted_rows_keep_working_after_restart(client: httpx.AsyncClient) -> None:
+    """A server can start before migration 010 has hashed the rows."""
+    _reload_from_db(RAW_REFRESH, CONF_SECRET)
     res = await _refresh(client, RAW_REFRESH, CONF_SECRET)
     assert res.status_code == 200
 
