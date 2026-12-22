@@ -4,6 +4,28 @@ import { KindredWordmark } from '../components/Brand'
 import { useAuth } from '../store/auth'
 
 /* ============================================================
+   SectionHeader — eyebrow + title + optional subtitle, reused by
+   each section's intro block
+   ============================================================ */
+function SectionHeader({
+  eyebrow,
+  title,
+  subtitle,
+}: {
+  eyebrow: React.ReactNode
+  title: React.ReactNode
+  subtitle?: React.ReactNode
+}) {
+  return (
+    <>
+      <div className="eyebrow">{eyebrow}</div>
+      <h2 className="section-title">{title}</h2>
+      {subtitle != null && <p className="section-sub">{subtitle}</p>}
+    </>
+  )
+}
+
+/* ============================================================
    Nav
    ============================================================ */
 function Nav() {
@@ -154,16 +176,24 @@ function HowItWorks() {
     <section className="how" id="how">
       <div className="wrap">
         <div className="section-head center">
-          <div className="eyebrow">
-            <span className="glyph">✶</span> How it works
-          </div>
-          <h2 className="section-title">
-            Three small <em>moments</em>. One quiet practice.
-          </h2>
-          <p className="section-sub">
-            Kindred lives inside your AI assistant as an MCP connector. Add it once, and three slash commands
-            appear — one to begin, one to look at a pattern, one to close.
-          </p>
+          <SectionHeader
+            eyebrow={
+              <>
+                <span className="glyph">✶</span> How it works
+              </>
+            }
+            title={
+              <>
+                Three small <em>moments</em>. One quiet practice.
+              </>
+            }
+            subtitle={
+              <>
+                Kindred lives inside your AI assistant as an MCP connector. Add it once, and three
+                slash commands appear — one to begin, one to look at a pattern, one to close.
+              </>
+            }
+          />
         </div>
 
         <div className="steps">
@@ -401,17 +431,25 @@ function Conversation() {
     <section className="conversation" id="demo">
       <div className="conv-grid">
         <div className="conv-text">
-          <div className="eyebrow">
-            <span className="glyph">✶</span> A real session, more or less
-          </div>
-          <h2 className="section-title">
-            It&apos;s your AI. With <em>somewhere</em> for it to land.
-          </h2>
-          <p className="section-sub">
-            You journal by talking to your AI assistant. Kindred adds the parts a journal needs: a place to
-            keep entries, a way to name recurring patterns, and tools that only run when you ask
-            them to.
-          </p>
+          <SectionHeader
+            eyebrow={
+              <>
+                <span className="glyph">✶</span> A real session, more or less
+              </>
+            }
+            title={
+              <>
+                It&apos;s your AI. With <em>somewhere</em> for it to land.
+              </>
+            }
+            subtitle={
+              <>
+                You journal by talking to your AI assistant. Kindred adds the parts a journal
+                needs: a place to keep entries, a way to name recurring patterns, and tools that
+                only run when you ask them to.
+              </>
+            }
+          />
           <ul className="conv-list">
             <li>
               <span className="mark">01</span>
@@ -561,16 +599,25 @@ function PatternsSection() {
     <section className="patterns" id="patterns">
       <div className="wrap pat-grid">
         <div className="pat-text">
-          <div className="eyebrow">
-            <span className="glyph">✶</span> The Hot Cross Bun
-          </div>
-          <h2 className="section-title">
-            A small framework, <em>only</em> when you reach for it.
-          </h2>
-          <p className="section-sub">
-            Borrowed from CBT, used gently. Four quadrants — thoughts, emotions, behaviours, body
-            — to help name what&apos;s actually here. You name the pattern. Kindred keeps a list.
-          </p>
+          <SectionHeader
+            eyebrow={
+              <>
+                <span className="glyph">✶</span> The Hot Cross Bun
+              </>
+            }
+            title={
+              <>
+                A small framework, <em>only</em> when you reach for it.
+              </>
+            }
+            subtitle={
+              <>
+                Borrowed from CBT, used gently. Four quadrants — thoughts, emotions, behaviours,
+                body — to help name what&apos;s actually here. You name the pattern. Kindred keeps
+                a list.
+              </>
+            }
+          />
 
           <div className="pat-named">
             <div className="pat-named-h">A few you might name</div>
@@ -637,12 +684,18 @@ function Privacy() {
     <section className="privacy" id="privacy">
       <div className="wrap">
         <div className="section-head">
-          <div className="eyebrow">
-            <span className="glyph">✶</span> Boring privacy claims, kept honest
-          </div>
-          <h2 className="section-title">
-            Your <em>journal</em>. Not our dataset.
-          </h2>
+          <SectionHeader
+            eyebrow={
+              <>
+                <span className="glyph">✶</span> Boring privacy claims, kept honest
+              </>
+            }
+            title={
+              <>
+                Your <em>journal</em>. Not our dataset.
+              </>
+            }
+          />
         </div>
         <div className="privacy-grid">
           <div className="priv">
