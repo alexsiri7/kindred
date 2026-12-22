@@ -50,6 +50,8 @@ See [docs/setup.md](docs/setup.md) for client-specific setup (Claude Projects, C
 
 Both services deploy to Railway via CI: every merge to `main` that passes all CI checks triggers `.github/workflows/deploy.yml`, which runs `railway up` from the repo root. Deploying from the repo root means the Railway dashboard **Root Directory** setting is irrelevant — `lib/` is always reachable.
 
+Database migrations in `supabase/migrations/` are applied to production by the last job of the CI run on `main`, only after every other CI job has passed. See [Database migrations](docs/runbook-railway.md#database-migrations) for retries and manual runs.
+
 Before changing any `Dockerfile`, `railway.toml`, or the `lib/` layout, see [docs/runbook-railway.md](docs/runbook-railway.md) for the per-service Railway dashboard contract and CI-driven deploy setup steps.
 
 CI also runs a `docker-build` gate that builds both `mcp/Dockerfile` and `web/Dockerfile` at repo-root context on every PR, then checks that each image starts as a non-root user and answers `/healthz`, catching build-context mismatches and broken or root images before they reach prod.

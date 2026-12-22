@@ -93,12 +93,9 @@ is irrelevant — Railway always receives the full repo context including `lib/`
    Railway → (your project) → Settings → Tokens (not Account → Tokens, to
    limit blast radius to this project), then add it in GitHub Settings →
    Secrets and variables → Actions. Until the secret is set, the Deploy
-   workflow **skips silently on every `main` push** — CI stays green but
-   no code is deployed to Railway.
-
-   > **Complete this step to enable production deployments.** Every push to
-   > `main` is silently skipping the Railway deploy until `RAILWAY_TOKEN` is
-   > present. Nothing is broken, but nothing is shipping.
+   workflow **skips on every `main` push** and CI stays green. Once
+   **Deploy on push** is off (step 1), nothing deploys until this secret
+   is present, so do both steps together.
 
 3. **Railway dashboard → `web` service → Settings → Source**:
    - Set **Config-as-code Path**: `web/railway.toml`
@@ -146,6 +143,46 @@ anyone holding it can forge one, so replace it at once.
 All access tokens stop working at the restart. Clients whose refresh tokens
 were kept get new ones without logging in.
 
+## Database migrations
+
+`.github/workflows/migrate.yml` applies `supabase/migrations/` to staging (when
+its secrets are configured), then to production. On a push to `main` it runs as
+the `Migrate` job of the CI run, after every other CI job has passed. If any of
+them fails, nothing is migrated. Pull requests and dispatched CI runs never
+migrate.
+
+`deploy.yml` waits for the whole CI run, so it starts only after the migration
+has succeeded. Railway's GitHub integration waits only if **Wait for CI** is on
+(Railway dashboard → each service → Settings → Source). While it is off, new
+code goes live before its migration, and goes live without it if CI fails.
+
+Missing Supabase secrets skip the migration with a warning and leave the run
+green. To confirm that a migration ran, check that the "Apply migrations to
+prod" step was not skipped.
+
+### Retrying a migration
+
+- Re-run the failed jobs of the CI run on `main`. `supabase db push` applies
+  only the migrations missing from the database. `deploy.yml` ignores re-runs,
+  so start it manually on `main` afterwards if you use CI-driven deploys.
+- Or run the **Migrate** workflow manually on `main`. It is skipped on any other
+  branch, and fails unless the commit already has a successful CI run. A failed
+  migration fails its CI run, so in that case run CI manually on `main` first.
+
+### Restricting the production credentials
+
+A manual run uses the workflow file of the selected branch, so anyone who can
+push a branch can remove the checks above and run it. Only repository settings
+can close that. In GitHub Settings → Environments → `production`:
+
+1. Restrict deployment branches to `main`.
+2. Add `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD` as environment secrets.
+3. Confirm that a migration still runs, then delete the repository-level copies.
+   Staging also reads `SUPABASE_ACCESS_TOKEN`, so it needs its own environment
+   before it can be configured.
+4. Optional: add required reviewers. Every push to `main` then waits for
+   approval, with or without a new migration, and so do deploys that wait for CI.
+
 ## Current status
 
 **Pending operator setup**: The `RAILWAY_TOKEN` GitHub Actions secret has **not been set**.
@@ -153,10 +190,11 @@ Production deploys are **skipped (with notice in the Actions log)** on every `ma
 The Deploy workflow marks each GitHub Deployment as `inactive` (skipped) or `success`
 (deployed) so the pipeline health monitor does not raise false alerts.
 
-No code is being deployed to Railway until the one-time operator setup
-(§ One-time operator setup) is completed.
+Production is deployed by Railway's GitHub integration instead, on every push
+to `main`. Unless **Wait for CI** is on, it does not wait for CI or for
+database migrations (§ Database migrations).
 
-Follow the setup steps above to enable production deployments.
+Follow § One-time operator setup to switch to CI-driven deploys.
 
 ## Diagnosing a failed deploy
 
