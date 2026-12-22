@@ -20,7 +20,6 @@ USER = {
     "user_id": USER_ID,
     "email": "u@example.com",
     "jwt": "fake-jwt",
-    "user_metadata": {},
 }
 
 
@@ -168,11 +167,11 @@ def test_settings_patch_accepts_crisis_ack(
 ) -> None:
     captured: dict[str, Any] = {}
 
-    async def _fake_update(jwt: str, metadata: dict[str, Any]) -> dict[str, Any]:
-        captured["metadata"] = metadata
-        return metadata
+    def _fake_update(_uid: str, _jwt: str, patch: dict[str, Any]) -> dict[str, Any]:
+        captured["patch"] = patch
+        return patch
 
-    monkeypatch.setattr(db, "update_user_metadata", _fake_update)
+    monkeypatch.setattr(db, "update_my_settings", _fake_update)
 
     res = client.patch(
         "/settings",
@@ -181,9 +180,9 @@ def test_settings_patch_accepts_crisis_ack(
     assert res.status_code == 200
     body = res.json()
     assert body["crisis_disclaimer_acknowledged_at"] == "2026-05-03T12:00:00Z"
-    assert captured["metadata"]["crisis_disclaimer_acknowledged_at"] == (
-        "2026-05-03T12:00:00Z"
-    )
+    assert captured["patch"] == {
+        "crisis_disclaimer_acknowledged_at": "2026-05-03T12:00:00Z"
+    }
 
 
 def test_mint_connector_token(monkeypatch: pytest.MonkeyPatch, client: TestClient) -> None:
@@ -220,16 +219,17 @@ def test_mint_connector_token(monkeypatch: pytest.MonkeyPatch, client: TestClien
 # ---------------------------------------------------------------------------
 # settings + account
 # ---------------------------------------------------------------------------
-def test_get_settings_reads_user_metadata() -> None:
-    user = {
-        **USER,
-        "user_metadata": {"timezone": "America/New_York", "transcript_enabled": False},
-    }
-    app.dependency_overrides[get_current_user] = lambda: user
-    try:
-        res = TestClient(app).get("/settings")
-    finally:
-        app.dependency_overrides.clear()
+def _use_token_issued_with(metadata: dict[str, Any]) -> None:
+    app.dependency_overrides[get_current_user] = lambda: {**USER, "user_metadata": metadata}
+
+
+def test_get_settings_reads_stored_settings_not_token_claims(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    _use_token_issued_with({"timezone": "Europe/London", "transcript_enabled": True})
+    stored = {"timezone": "America/New_York", "transcript_enabled": False}
+    monkeypatch.setattr(db, "get_auth_user", lambda _jwt: {"user_metadata": stored})
+    res = client.get("/settings")
     assert res.status_code == 200
     assert res.json() == {
         "timezone": "America/New_York",
@@ -238,7 +238,10 @@ def test_get_settings_reads_user_metadata() -> None:
     }
 
 
-def test_get_settings_defaults_when_metadata_empty(client: TestClient) -> None:
+def test_get_settings_defaults_when_metadata_empty(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    monkeypatch.setattr(db, "get_auth_user", lambda _jwt: {"user_metadata": {}})
     res = client.get("/settings")
     assert res.status_code == 200
     assert res.json() == {
@@ -248,26 +251,24 @@ def test_get_settings_defaults_when_metadata_empty(client: TestClient) -> None:
     }
 
 
-def test_patch_settings_invokes_update_user_metadata(
+def test_patch_settings_writes_only_the_supplied_setting(
     monkeypatch: pytest.MonkeyPatch, client: TestClient
 ) -> None:
+    """A token issued before transcripts were turned off must not turn them on again."""
+    _use_token_issued_with({"transcript_enabled": True})
     captured: dict[str, Any] = {}
 
-    async def _fake_update(jwt: str, metadata: dict[str, Any]) -> dict[str, Any]:
-        captured["jwt"] = jwt
-        captured["metadata"] = metadata
-        return metadata
+    def _fake_update(user_id: str, jwt: str, patch: dict[str, Any]) -> dict[str, Any]:
+        captured.update(user_id=user_id, jwt=jwt, patch=patch)
+        return {"transcript_enabled": False, **patch}
 
-    monkeypatch.setattr(db, "update_user_metadata", _fake_update)
-    res = client.patch(
-        "/settings",
-        json={"timezone": "Europe/London", "transcript_enabled": False},
-    )
+    monkeypatch.setattr(db, "update_my_settings", _fake_update)
+    res = client.patch("/settings", json={"timezone": "Europe/London"})
     assert res.status_code == 200
-    assert captured["jwt"] == "fake-jwt"
-    assert captured["metadata"] == {
-        "timezone": "Europe/London",
-        "transcript_enabled": False,
+    assert captured == {
+        "user_id": USER_ID,
+        "jwt": "fake-jwt",
+        "patch": {"timezone": "Europe/London"},
     }
     assert res.json() == {
         "timezone": "Europe/London",

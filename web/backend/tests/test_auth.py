@@ -29,7 +29,6 @@ _PUBLIC_KEY = _PRIVATE_KEY.public_key()
 def _make_token(
     sub: str = USER_ID,
     email: str = "u@example.com",
-    user_metadata: dict | None = None,
     private_key=_PRIVATE_KEY,
     aud: str = "authenticated",
     exp_delta: timedelta = timedelta(minutes=5),
@@ -43,8 +42,6 @@ def _make_token(
         "iat": int(now.timestamp()),
         "exp": int((now + exp_delta).timestamp()),
     }
-    if user_metadata is not None:
-        claims["user_metadata"] = user_metadata
     return jwt.encode(claims, private_key, algorithm="ES256", headers={"kid": kid} if kid else None)
 
 
@@ -71,23 +68,6 @@ async def test_valid_token_returns_user() -> None:
     assert user["user_id"] == USER_ID
     assert user["email"] == "u@example.com"
     assert user["jwt"] == token
-
-
-@pytest.mark.asyncio
-async def test_get_current_user_returns_user_metadata() -> None:
-    metadata = {"timezone": "Europe/London", "transcript_enabled": False}
-    token = _make_token(user_metadata=metadata)
-    with patch("auth._get_jwks_client", return_value=_make_mock_jwks_client()):
-        user = await get_current_user(_bearer(token))
-    assert user["user_metadata"] == metadata
-
-
-@pytest.mark.asyncio
-async def test_get_current_user_user_metadata_defaults_to_empty_dict() -> None:
-    token = _make_token()
-    with patch("auth._get_jwks_client", return_value=_make_mock_jwks_client()):
-        user = await get_current_user(_bearer(token))
-    assert user["user_metadata"] == {}
 
 
 @pytest.mark.asyncio

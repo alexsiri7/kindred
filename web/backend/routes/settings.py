@@ -2,15 +2,16 @@
 
 Settings (timezone, transcript_enabled) live in ``auth.users.user_metadata``
 to avoid a 5th application table for what is, today, two scalar fields.
-GET reads ``user_metadata`` from the auth dependency (already fetched from
-GoTrue); PATCH writes via the self-service ``PUT /auth/v1/user``; DELETE
-calls the ``delete_my_account`` security-definer RPC. Export reads the account
-itself from GoTrue (``GET /auth/v1/user``) and everything else through PostgREST.
+GET reads the stored metadata from GoTrue (``GET /auth/v1/user``), not the JWT
+claims, which are fixed when the token is issued. PATCH changes only the supplied
+fields via the ``update_my_settings`` security-definer RPC; DELETE calls the
+``delete_my_account`` one. Export reads the account itself from GoTrue and
+everything else through PostgREST.
 """
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 from fastapi import APIRouter, Depends
 from lib import db
@@ -40,18 +41,18 @@ def _settings_response(meta: dict[str, Any]) -> dict[str, Any]:
 def get_settings(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    return _settings_response(cast(dict[str, Any], user.get("user_metadata") or {}))
+    return _settings_response(db.get_auth_user(user["jwt"]).get("user_metadata") or {})
 
 
 @router.patch("/settings")
-async def update_settings(
+def update_settings(
     patch: SettingsPatch,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    current = dict(cast(dict[str, Any], user.get("user_metadata") or {}))
-    current.update(patch.model_dump(exclude_none=True))
-    merged = await db.update_user_metadata(user["jwt"], current)
-    return _settings_response(merged)
+    stored = db.update_my_settings(
+        user["user_id"], user["jwt"], patch.model_dump(exclude_none=True)
+    )
+    return _settings_response(stored)
 
 
 @router.get("/export")

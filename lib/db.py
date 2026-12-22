@@ -348,27 +348,11 @@ def insert_pattern(
     return str(rows[0]["id"])
 
 
-def update_pattern_seen(
-    user_id: str,
-    jwt_token: str | None,
-    pattern_id: str,
-    last_seen_at: str | None = None,
-) -> None:
-    last_seen = last_seen_at or datetime.now(UTC).isoformat()
-    # Read-then-write because PostgREST doesn't support raw SQL increments.
-    res = (
-        _table(user_id, jwt_token, "patterns")
-        .select("occurrence_count")
-        .eq("user_id", user_id)
-        .eq("id", pattern_id)
-        .limit(1)
-        .execute()
-    )
-    rows = res.data or []
-    current = int(rows[0]["occurrence_count"]) if rows else 0
-    _table(user_id, jwt_token, "patterns").update(
-        {"last_seen_at": last_seen, "occurrence_count": current + 1}
-    ).eq("user_id", user_id).eq("id", pattern_id).execute()
+def update_pattern_seen(user_id: str, jwt_token: str | None, pattern_id: str) -> None:
+    """Count one more occurrence and set ``last_seen_at``, atomically in the database."""
+    user_client(user_id, jwt_token).rpc(
+        "record_pattern_seen", {"p_pattern_id": pattern_id}
+    ).execute()
 
 
 # ---------------------------------------------------------------------------
@@ -503,29 +487,25 @@ def get_auth_user(jwt_token: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# auth.users metadata (GoTrue self-service)
+# account settings (auth.users metadata)
 # ---------------------------------------------------------------------------
-async def update_user_metadata(
-    jwt_token: str, metadata: dict[str, Any]
+def update_my_settings(
+    user_id: str, jwt_token: str, patch: dict[str, Any]
 ) -> dict[str, Any]:
-    """Self-service metadata update via GoTrue's PUT /auth/v1/user.
+    """Merge ``patch`` into the stored settings via a security-definer RPC.
 
-    GoTrue's user-side endpoint expects ``{"data": {...}}`` (NOT
-    ``{"user_metadata": {...}}``). Returns the merged ``user_metadata`` from
-    the response so callers get the persisted state, not a local copy.
+    Returns the caller's whole stored metadata after the merge.
     """
-    async with httpx.AsyncClient(timeout=10.0) as http:
-        resp = await http.put(
-            f"{settings.supabase_url.rstrip('/')}/auth/v1/user",
-            headers={
-                "apikey": settings.supabase_anon_key,
-                "Authorization": f"Bearer {jwt_token}",
-            },
-            json={"data": metadata},
-        )
-    resp.raise_for_status()
-    data = resp.json()
-    return cast(dict[str, Any], data.get("user_metadata") or {})
+    params = {f"p_{name}": value for name, value in patch.items()}
+    res = (
+        user_client(user_id, jwt_token)
+        .rpc("update_my_settings", cast(dict[str, str], params))
+        .execute()
+    )
+    stored: Any = res.data
+    if not isinstance(stored, dict):
+        raise RuntimeError("update_my_settings matched no user row")
+    return stored
 
 
 __all__ = [
@@ -550,7 +530,7 @@ __all__ = [
     "transcript_enabled",
     "update_embedding",
     "update_entry",
+    "update_my_settings",
     "update_pattern_seen",
-    "update_user_metadata",
     "user_client",
 ]

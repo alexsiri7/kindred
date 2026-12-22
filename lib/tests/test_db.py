@@ -6,6 +6,7 @@ returns empty data, not an error, and tools just go quiet.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime
 
@@ -144,3 +145,47 @@ def test_find_pattern_by_name_matches_wildcard_characters_literally(
 
     _stored_patterns.append(name)
     assert db.find_pattern_by_name(USER_ID, "jwt", name.lower()) == {"name": name}
+
+
+def _record_requests(
+    monkeypatch: pytest.MonkeyPatch, response: httpx.Response
+) -> list[httpx.Request]:
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(db, "_http", lambda: client)
+    return requests
+
+
+def test_update_pattern_seen_increments_in_the_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading the count here and writing it back would lose concurrent logs."""
+    requests = _record_requests(monkeypatch, httpx.Response(204))
+    db.update_pattern_seen(USER_ID, "jwt", "pattern-1")
+    [request] = requests
+    assert (request.method, request.url.path) == ("POST", "/rest/v1/rpc/record_pattern_seen")
+    assert json.loads(request.content) == {"p_pattern_id": "pattern-1"}
+
+
+def test_update_my_settings_sends_only_the_supplied_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored = {"transcript_enabled": False, "timezone": "Europe/London"}
+    requests = _record_requests(monkeypatch, httpx.Response(200, json=stored))
+    assert db.update_my_settings(USER_ID, "jwt", {"transcript_enabled": False}) == stored
+    [request] = requests
+    assert (request.method, request.url.path) == ("POST", "/rest/v1/rpc/update_my_settings")
+    assert json.loads(request.content) == {"p_transcript_enabled": False}
+
+
+def test_update_my_settings_raises_when_there_is_no_user_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _record_requests(monkeypatch, httpx.Response(200, json=None))
+    with pytest.raises(RuntimeError):
+        db.update_my_settings(USER_ID, "jwt", {"timezone": "UTC"})
