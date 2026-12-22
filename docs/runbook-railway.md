@@ -172,18 +172,31 @@ migrations; Railway's own are named `<project> / production`.
   branch, and fails unless the commit already has a successful CI run. A failed
   migration fails its CI run, so in that case run CI manually on `main` first.
 
-Neither path deploys the code. A failed migration also stopped the deploy of
-its commit, and `deploy.yml` ignores re-runs and manual CI runs. Once the
-migration has succeeded, start `deploy.yml` manually on `main` if you use
-CI-driven deploys. If Railway deploys with **Wait for CI** on, check in Railway
-that the commit was deployed, and deploy it there if it was skipped.
+Neither path deploys the code. What the failure did to the deploy of its commit
+depends on how you deploy:
+
+- **Railway, with Wait for CI off**: the deploy did not wait, so the code is
+  probably already live without its migration. Retry the migration promptly;
+  no deploy is needed afterwards.
+- **Railway, with Wait for CI on**: the deploy was held back. Once the migration
+  has succeeded, check in Railway that the commit was deployed, and deploy it
+  there if it was skipped.
+- **CI-driven (`deploy.yml`)**: the deploy was skipped, and `deploy.yml` ignores
+  re-runs and manual CI runs. Once the migration has succeeded, start
+  `deploy.yml` manually on `main`.
 
 If the push fails with "Remote migration versions not found in local migrations
-directory", a newer commit has already migrated the database, including this
-commit's files. Do not retry the older run, and do not run the
-`supabase migration repair` command the CLI suggests: it would mark an applied
-migration as not applied. To confirm that the schema is current, run **Migrate**
-on `main`.
+directory", the database records a migration whose file is not in that commit.
+Do not run the `supabase migration repair` command the CLI suggests: it would
+mark an applied migration as not applied. What to do depends on the commit:
+
+- **Older than the latest `main`**: usually a newer commit has already migrated
+  the database, including this commit's files. Do not retry the older run. To
+  confirm that the schema is current, run **Migrate** on `main`.
+- **The latest `main`** (or that **Migrate** run fails the same way): an applied
+  migration file was removed or renamed, for example by a revert, or a migration
+  was applied from outside `main`. Put the file back on `main` under its original
+  name. To undo what it did, add a new migration.
 
 ### Restricting the production credentials
 
