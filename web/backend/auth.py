@@ -79,5 +79,4 @@ async def get_current_user(
         "user_id": user_id,
         "email": payload.get("email"),
         "jwt": cred.credentials,
-        "user_metadata": payload.get("user_metadata") or {},
     }
