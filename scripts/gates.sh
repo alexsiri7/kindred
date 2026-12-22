@@ -3,13 +3,14 @@ set -euo pipefail
 
 echo "=== Kindred gates ==="
 
-# Shared lib (must run first so subsequent backends can import it)
+echo "--- python: install from uv.lock ---"
+uv sync --locked --all-packages
+export PATH="$PWD/.venv/bin:$PATH"
+
+# Shared lib
 if [ -d "lib" ]; then
-  echo "--- lib: install ---"
-  pip install -q -e ./lib
   echo "--- lib: lint ---"
   cd lib
-  pip install -q -r requirements-dev.txt
   ruff check .
   echo "--- lib: typecheck ---"
   mypy .
@@ -22,7 +23,6 @@ fi
 if [ -d "mcp" ]; then
   echo "--- mcp: lint ---"
   cd mcp
-  pip install -q -r requirements-dev.txt
   ruff check .
   echo "--- mcp: typecheck ---"
   mypy .
@@ -35,7 +35,6 @@ fi
 if [ -d "web/backend" ]; then
   echo "--- web/backend: lint ---"
   cd web/backend
-  pip install -q -r requirements-dev.txt
   ruff check .
   echo "--- web/backend: typecheck ---"
   mypy .

@@ -30,9 +30,11 @@ shared `lib/` package.
 
 ## Why both services use repo-root build context
 
-Both services depend on the shared `lib/` package via
-`COPY lib/ /lib/` + `pip install -e /lib`. `lib/` lives at the
-repo root, so the build context must include it. The web service
+Both services copy the shared `lib/` package into the image and
+install their dependencies from the root `uv.lock`. That install
+needs the root `pyproject.toml` and the `pyproject.toml` of every
+workspace member (`lib/`, `mcp/`, `web/backend/`), so the build
+context must include all of them. The web service
 also copies `web/frontend/...` and `web/backend/...`, and the MCP
 service copies `mcp/...` and `prompts/...` — all of which assume
 build context = repo root.
@@ -59,6 +61,9 @@ If you move, rename, or split a service directory, **also update**:
    origin. `VITE_API_BASE_URL`, `VITE_MCP_BASE_URL`, `VITE_SUPABASE_URL` and
    `VITE_SENTRY_DSN` must each be a full http(s) URL, empty, or start with
    `/`; the build fails otherwise.
+8. `[tool.uv.workspace] members` in the root `pyproject.toml` and the
+   `COPY <member>/pyproject.toml` lines in both Dockerfiles, if a Python
+   directory moved. Then run `uv lock` and commit `uv.lock`.
 
 CI builds both Dockerfiles at repo-root context (the `docker-build`
 job in `.github/workflows/ci.yml`), so build-context mismatches in

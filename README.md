@@ -17,22 +17,26 @@ supabase/
   migrations/  # SQL migrations
 scripts/
   gates.sh     # CI: lint + typecheck + test
+pyproject.toml # uv workspace: lib, mcp, web/backend + Python dev tools
+uv.lock        # Pinned, hashed versions of every Python dependency
 ```
 
 ## Quickstart
+
+Python dependencies are installed with [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
 cp .env.example .env                                 # fill in Supabase + Requesty keys
 supabase db push                                     # apply migrations to your project
 
-# First time only: install the shared lib in editable mode
-pip install -e ./lib
+# Install the Python dependencies pinned in uv.lock
+uv sync --all-packages
 
 # MCP server (port 8000)
-cd mcp && pip install -r requirements.txt && uvicorn main:app --host 0.0.0.0 --port 8000
+cd mcp && PYTHONPATH=.. uv run --no-sync uvicorn main:app --host 0.0.0.0 --port 8000
 
 # Web backend (port 8001)
-cd web/backend && pip install -r requirements.txt && uvicorn main:app --host 0.0.0.0 --port 8001
+cd web/backend && PYTHONPATH=../.. uv run --no-sync uvicorn main:app --host 0.0.0.0 --port 8001
 
 # Web frontend (Vite dev server, port 5173)
 cd web/frontend && npm install && npm run dev
@@ -55,6 +59,10 @@ CI also runs a `docker-build` gate that builds both `mcp/Dockerfile` and `web/Do
 ```bash
 ./scripts/gates.sh   # run lint + typecheck + test across all three trees
 ```
+
+### Dependencies
+
+To add or change a Python dependency, edit the `pyproject.toml` of the package that uses it (dev tools go in the root one), run `uv lock`, and commit both files. CI and the image builds fail if they disagree. Only packages that publish wheels can be installed.
 
 ## GitHub Actions secrets
 
