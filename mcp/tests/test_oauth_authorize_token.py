@@ -273,6 +273,93 @@ async def test_token_auth_code_is_single_use(client: httpx.AsyncClient) -> None:
 
 
 # ---------------------------------------------------------------------------
+# /oauth/token (authorization_code) — client authentication
+# ---------------------------------------------------------------------------
+
+
+def _auth_code_form(code: str, verifier: str, **extra: str) -> dict[str, str]:
+    return {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": "https://app/cb",
+        "code_verifier": verifier,
+        **extra,
+    }
+
+
+async def test_auth_code_rejects_other_client_id(client: httpx.AsyncClient) -> None:
+    _seed_client(CONF_CLIENT_ID, "client_secret_post", CONF_SECRET)
+    verifier, _ = _pkce_pair()
+    _seed_auth_code(code="ac-x1", verifier=verifier, redirect_uri="https://app/cb")
+    res = await client.post(
+        "/oauth/token",
+        data=_auth_code_form(
+            "ac-x1", verifier, client_id=CONF_CLIENT_ID, client_secret=CONF_SECRET
+        ),
+    )
+    assert res.status_code == 400
+    assert not oauth_state.refresh_tokens
+    # A failed authentication must not consume the code.
+    assert "ac-x1" in oauth_state.auth_codes
+
+
+async def test_auth_code_confidential_client_requires_secret(client: httpx.AsyncClient) -> None:
+    _seed_client(CONF_CLIENT_ID, "client_secret_post", CONF_SECRET)
+    verifier, _ = _pkce_pair()
+    _seed_auth_code(
+        code="ac-x2", verifier=verifier, redirect_uri="https://app/cb", client_id=CONF_CLIENT_ID
+    )
+    res = await client.post(
+        "/oauth/token", data=_auth_code_form("ac-x2", verifier, client_id=CONF_CLIENT_ID)
+    )
+    assert res.status_code == 401
+    assert "ac-x2" in oauth_state.auth_codes
+
+
+async def test_auth_code_confidential_client_rejects_wrong_secret(
+    client: httpx.AsyncClient,
+) -> None:
+    _seed_client(CONF_CLIENT_ID, "client_secret_post", CONF_SECRET)
+    verifier, _ = _pkce_pair()
+    _seed_auth_code(
+        code="ac-x3", verifier=verifier, redirect_uri="https://app/cb", client_id=CONF_CLIENT_ID
+    )
+    res = await client.post(
+        "/oauth/token",
+        data=_auth_code_form("ac-x3", verifier, client_id=CONF_CLIENT_ID, client_secret="wrong"),
+    )
+    assert res.status_code == 401
+
+
+async def test_auth_code_confidential_client_basic_auth_binds_refresh_token(
+    client: httpx.AsyncClient,
+) -> None:
+    _seed_client(CONF_CLIENT_ID, "client_secret_basic", CONF_SECRET)
+    verifier, _ = _pkce_pair()
+    _seed_auth_code(
+        code="ac-x4", verifier=verifier, redirect_uri="https://app/cb", client_id=CONF_CLIENT_ID
+    )
+    basic = base64.b64encode(f"{CONF_CLIENT_ID}:{CONF_SECRET}".encode()).decode()
+    res = await client.post(
+        "/oauth/token",
+        # Basic credentials take precedence; a form client_id must not rebind the token.
+        data=_auth_code_form("ac-x4", verifier, client_id=PUBLIC_CLIENT_ID),
+        headers={"Authorization": f"Basic {basic}"},
+    )
+    assert res.status_code == 200
+    rt = res.json()["refresh_token"]
+    assert oauth_state.refresh_tokens[rt]["client_id"] == CONF_CLIENT_ID
+
+
+async def test_auth_code_rejects_unregistered_client(client: httpx.AsyncClient) -> None:
+    verifier, _ = _pkce_pair()
+    _seed_auth_code(code="ac-x5", verifier=verifier, redirect_uri="https://app/cb")
+    oauth_state.registered_clients.pop(PUBLIC_CLIENT_ID)
+    res = await client.post("/oauth/token", data=_auth_code_form("ac-x5", verifier))
+    assert res.status_code == 401
+
+
+# ---------------------------------------------------------------------------
 # /oauth/token (refresh_token)
 # ---------------------------------------------------------------------------
 
@@ -349,16 +436,16 @@ async def _issue_refresh(client: httpx.AsyncClient, code: str, client_id: str) -
     _seed_auth_code(
         code=code, verifier=verifier, redirect_uri="https://app/cb", client_id=client_id
     )
-    res = await client.post(
-        "/oauth/token",
-        data={
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": "https://app/cb",
-            "code_verifier": verifier,
-            "client_id": client_id,
-        },
-    )
+    data = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": "https://app/cb",
+        "code_verifier": verifier,
+        "client_id": client_id,
+    }
+    if client_id == CONF_CLIENT_ID:
+        data["client_secret"] = CONF_SECRET
+    res = await client.post("/oauth/token", data=data)
     assert res.status_code == 200
     return str(res.json()["refresh_token"])
 

@@ -32,7 +32,8 @@ Entry = dict[str, Any]
 oauth_sessions: dict[str, Entry] = {}
 
 # auth_code -> {
-#   user_id, email, code_challenge, code_challenge_method, redirect_uri, expires_at
+#   user_id, email, code_challenge, code_challenge_method, redirect_uri,
+#   client_id, scope, expires_at
 # }
 auth_codes: dict[str, Entry] = {}
 
