@@ -147,8 +147,10 @@ above before retrying.
 
 ## Diagnosing a failed tool call
 
-When an MCP tool fails for a reason the caller cannot correct, the client sees
-only `Kindred had an internal error (reference <id>)`. To find the cause:
+When an MCP tool fails and the server does not recognise the failure as the
+caller's mistake, the client sees only
+`Kindred had an internal error (reference <id>)`. A few rare bad arguments, such
+as an unknown time zone (code `22023`), also end up here. To find the cause:
 
 1. Search the `mcp` service's Railway logs for the reference. The
    `tool_failed` line gives the exception type and, for database errors, the

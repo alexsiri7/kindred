@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import json
-import logging
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -18,11 +19,14 @@ from openai import OpenAI
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
+import tools
 from auth import current_user_id
 from tools import entries as entry_tools
+from tools import patterns as pattern_tools
 
 # Assembled at runtime: stack frames carry source lines, so a literal would match itself.
 SECRET = "-".join(["canary", "internal", "text"])
+USER_ID = "00000000-1111-2222-3333-444444444444"
 
 
 class _CapturingTransport(Transport):
@@ -43,6 +47,14 @@ def sent() -> Iterator[_CapturingTransport]:
     sentry_sdk.get_global_scope().set_client(None)
 
 
+@pytest.fixture
+def log_output(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
+    """What the server's own handler writes; caplog would miss a handler that splits lines."""
+    output = io.StringIO()
+    monkeypatch.setattr(tools._handler, "stream", output)
+    return output
+
+
 def _database_answers(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
     body = {"message": SECRET, "code": code, "hint": SECRET, "details": SECRET}
     rejecting = httpx.Client(
@@ -55,8 +67,8 @@ def _database_answers(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
 
 async def _error_text(tool: str, arguments: dict[str, Any]) -> str:
     server = FastMCP("test")
-    server.add_tool(getattr(entry_tools, tool))
-    token = current_user_id.set("00000000-1111-2222-3333-444444444444")
+    server.add_tool(getattr(entry_tools, tool, None) or getattr(pattern_tools, tool))
+    token = current_user_id.set(USER_ID)
     try:
         async with create_connected_server_and_client_session(server) as client:
             result = await client.call_tool(tool, arguments)
@@ -69,18 +81,18 @@ async def _error_text(tool: str, arguments: dict[str, Any]) -> str:
 
 
 async def test_database_failure_is_hidden_and_traceable(
-    monkeypatch: pytest.MonkeyPatch, sent: _CapturingTransport, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, sent: _CapturingTransport, log_output: io.StringIO
 ) -> None:
     _database_answers(monkeypatch, "23502")
-    with caplog.at_level(logging.ERROR, logger="tools"):
-        text = await _error_text("get_entry", {"date": "2026-05-01"})
+    text = await _error_text("get_entry", {"date": "2026-05-01"})
     sentry_sdk.flush()
 
     [event] = sent.events
-    assert SECRET not in text + caplog.text
+    [line] = log_output.getvalue().splitlines()
+    assert SECRET not in text + line
     assert event["event_id"] in text
-    assert event["event_id"] in caplog.text
-    assert "code=23502" in caplog.text
+    assert event["event_id"] in line
+    assert "23502" in line
 
 
 async def test_embedding_failure_reference_matches_the_only_event(
@@ -105,24 +117,52 @@ async def test_embedding_failure_reference_matches_the_only_event(
     assert event["event_id"] in text
 
 
-async def test_unexpected_value_error_is_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_unexpected_value_error_is_hidden_and_traceable_without_sentry(
+    monkeypatch: pytest.MonkeyPatch, log_output: io.StringIO
+) -> None:
     def fail(*args: Any) -> None:
         raise ValueError(SECRET)
 
     monkeypatch.setattr(db, "get_entry_by_date", fail)
     text = await _error_text("get_entry", {"date": "2026-05-01"})
-    assert SECRET not in text
-    assert "reference" in text
+    [reference] = re.findall(r"[0-9a-f]{32}", text)
+    [line] = log_output.getvalue().splitlines()
+    assert SECRET not in text + line
+    assert reference in line
 
 
 async def test_correctable_mistakes_stay_readable(
     monkeypatch: pytest.MonkeyPatch, sent: _CapturingTransport
 ) -> None:
     assert "provide exactly one of" in await _error_text("get_entry", {})
-    _database_answers(monkeypatch, "22007")
-    text = await _error_text("get_entry", {"date": "yesterday"})
+    monkeypatch.setattr(db, "get_entry_by_date", lambda *args: None)
+    assert "entry not found" in await _error_text("get_entry", {"date": "2026-05-01"})
     sentry_sdk.flush()
 
-    assert "YYYY-MM-DD" in text
+    assert sent.events == []
+
+
+@pytest.mark.parametrize(
+    ("code", "tool", "arguments", "hint"),
+    [
+        ("22007", "get_entry", {"date": "last tuesday"}, "YYYY-MM-DD"),
+        ("22003", "list_recent_entries", {"limit": 2**63}, "limit"),
+        ("22009", "list_patterns", {"active_since": "2026-01-01T00:00:00+99:00"}, "YYYY-MM-DD"),
+        ("22P05", "update_entry", {"id": USER_ID, "mood": "\x00"}, "NUL"),
+    ],
+)
+async def test_mistakes_only_the_database_detects_stay_readable(
+    monkeypatch: pytest.MonkeyPatch,
+    sent: _CapturingTransport,
+    code: str,
+    tool: str,
+    arguments: dict[str, Any],
+    hint: str,
+) -> None:
+    _database_answers(monkeypatch, code)
+    text = await _error_text(tool, arguments)
+    sentry_sdk.flush()
+
+    assert hint in text
     assert SECRET not in text
     assert sent.events == []

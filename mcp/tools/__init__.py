@@ -12,14 +12,24 @@ from mcp.server.fastmcp.exceptions import ToolError
 from postgrest.exceptions import APIError
 
 logger = logging.getLogger(__name__)
+# FastMCP's root handler wraps lines at 80 columns, which splits the reference in two.
+logger.propagate = False
+_handler = logging.StreamHandler()
+_handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+logger.addHandler(_handler)
 
 _BAD_FORMAT = "invalid argument: dates must be real dates as YYYY-MM-DD, and ids must be UUIDs"
-_BAD_LIMIT = "limit must not be negative"
+_BAD_LIMIT = "limit must be between 0 and 2147483647"
 # Argument mistakes that only the database detects, by Postgres or PostgREST code.
+# 22023 (an unknown time zone) is absent: Postgres also uses it for faults of ours,
+# such as a missing role.
 _ARGUMENT_ERRORS = {
     "22007": _BAD_FORMAT,
     "22008": _BAD_FORMAT,
+    "22009": _BAD_FORMAT,
     "22P02": _BAD_FORMAT,
+    "22P05": "text must not contain NUL characters",
+    "22003": _BAD_LIMIT,
     "2201W": _BAD_LIMIT,
     "PGRST103": _BAD_LIMIT,
 }
