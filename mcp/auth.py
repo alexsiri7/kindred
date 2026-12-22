@@ -77,8 +77,7 @@ def resolve_user_id_from_jwt(token: str) -> str | None:
     the signature, ``exp``, ``aud`` or ``iss`` is missing or wrong. Until
     ``LEGACY_JWT_CUTOFF``, a token with neither ``aud`` nor ``iss`` is accepted.
     """
-    issuer = settings.mcp_base_url.rstrip("/")
-    if not settings.secret_key or not issuer:
+    if not settings.secret_key or not settings.issuer:
         return None
     try:
         payload = jwt.decode(
@@ -94,7 +93,7 @@ def resolve_user_id_from_jwt(token: str) -> str | None:
                 settings.secret_key,
                 algorithms=["HS256"],
                 audience=JWT_AUDIENCE,
-                issuer=issuer,
+                issuer=settings.issuer,
             )
     except jwt.PyJWTError:
         return None

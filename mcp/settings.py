@@ -20,5 +20,10 @@ class Settings(CoreSettings):
     # Kill-switch for incident response and unit tests that exercise tool wiring.
     mcp_rate_limit_disabled: bool = False
 
+    @property
+    def issuer(self) -> str:
+        """Issuer of MCP access tokens: the public base URL, no trailing slash."""
+        return self.mcp_base_url.rstrip("/")
+
 
 settings = Settings()

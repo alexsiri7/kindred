@@ -104,7 +104,7 @@ def _base_url() -> str:
     """Public base URL of the MCP server (no trailing slash). Raises 501 if unset."""
     if not settings.mcp_base_url:
         raise HTTPException(status_code=501, detail="MCP_BASE_URL not configured")
-    return settings.mcp_base_url.rstrip("/")
+    return settings.issuer
 
 
 def _require_jwt_config() -> None:
