@@ -1,7 +1,6 @@
 """Integration tests for the rate-limit ASGI middleware (#42).
 
-Each test resets the cached default limiter and patches settings before
-sending requests through ``main.app`` via httpx.ASGITransport.
+Each test patches settings before sending requests through ``main.app`` via httpx.ASGITransport.
 """
 
 from __future__ import annotations
@@ -18,13 +17,6 @@ import settings as settings_module
 
 USER_ID = "00000000-1111-2222-3333-444444444444"
 BEARER = "fake-connector-token"
-
-
-@pytest.fixture(autouse=True)
-def _reset_limiter() -> Any:
-    rate_limit.reset_for_tests()
-    yield
-    rate_limit.reset_for_tests()
 
 
 @pytest.fixture
@@ -198,13 +190,10 @@ async def test_public_paths_not_rate_limited(monkeypatch: pytest.MonkeyPatch) ->
         for _ in range(20):
             r = await c.get("/.well-known/oauth-protected-resource")
             assert r.status_code != 429
-        # /oauth/* prefix must also bypass; FastMCP's handler may 4xx the
-        # body, but the rate-limit layer must not 429 it.
+        # Hosted clients may refresh many users' tokens from one address, so
+        # the token endpoint must never 429.
         for _ in range(20):
-            r = await c.post(
-                "/oauth/register",
-                json={"client_name": "test", "redirect_uris": ["http://x"]},
-            )
+            r = await c.post("/oauth/token", data={"grant_type": "refresh_token"})
             assert r.status_code != 429
 
 

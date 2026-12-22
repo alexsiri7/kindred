@@ -72,6 +72,23 @@ def _cors_error(error: str, description: str, status: int = 400) -> JSONResponse
     )
 
 
+async def store_full_response(_request: Request, exc: Exception) -> Response:
+    """Exception handler for ``StoreFullError``.
+
+    Carries the CORS headers because the web app calls code-from-session
+    cross-origin and could not read the error without them.
+    """
+    logger.error("MCP OAuth: %s", exc)
+    return JSONResponse(
+        {
+            "error": "temporarily_unavailable",
+            "error_description": "Server is at capacity, try again later",
+        },
+        status_code=503,
+        headers={**_CORS_HEADERS, "Retry-After": "60"},
+    )
+
+
 def _base_url() -> str:
     """Public base URL of the MCP server (no trailing slash). Raises 501 if unset."""
     if not settings.mcp_base_url:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 from collections.abc import Awaitable, Callable, MutableMapping
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from lib.error_reporting import init_error_reporting
-from lib.rate_limit import RateLimiter
+from lib.rate_limit import RateLimitDecision, RateLimiter
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -48,6 +49,7 @@ mcp: FastMCP = FastMCP(
 # ---------------------------------------------------------------------------
 import oauth_state  # noqa: E402
 from oauth import register_routes as _register_oauth_routes  # noqa: E402
+from oauth import store_full_response  # noqa: E402
 from oauth_maintenance import proactive_refresh  # noqa: E402,I001
 from services.oauth_store import load_refresh_tokens, load_registered_clients  # noqa: E402
 
@@ -238,13 +240,55 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
     return wrapper
 
 
+def _source_key(scope: Scope) -> str:
+    """Address an unauthenticated request is limited by.
+
+    Railway's edge puts the client address in X-Real-IP; its staff say a value
+    sent by the caller is overwritten, but the docs do not promise it. The
+    socket peer is the edge itself. IPv6 is grouped per /64, which one
+    subscriber usually controls whole.
+    """
+    peer = scope.get("client")
+    raw = peer[0] if peer else ""
+    for name, value in scope.get("headers", []):
+        if name == b"x-real-ip":
+            raw = value.decode("latin-1").strip()
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        return "unknown"
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is None:
+            return str(ipaddress.IPv6Network((int(ip), 64), strict=False))
+        ip = ip.ipv4_mapped
+    return str(ip)
+
+
+async def _send_429(send: Send, decision: RateLimitDecision) -> None:
+    retry_after = decision.retry_after_seconds
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 429,
+            "headers": [
+                [b"content-type", b"application/json"],
+                [b"retry-after", str(retry_after).encode("ascii")],
+            ],
+        }
+    )
+    body = f'{{"error":"rate_limited","retry_after":{retry_after}}}'.encode()
+    await send({"type": "http.response.body", "body": body})
+
+
 def with_rate_limit(app: ASGIApp, limiter: RateLimiter | None = None) -> ASGIApp:
-    """ASGI middleware: enforce per-user rate limits on /mcp/ tool calls (#42).
+    """ASGI middleware: enforce per-user rate limits on /mcp/ tool calls (#42)
+    and per-source limits on /oauth/register and /oauth/authorize (#149).
 
     Composes inside ``with_user_context`` so the resolved ``current_user_id``
-    is available. Public paths (``/healthz``, ``/.well-known/...``,
+    is available. The other public paths (``/healthz``, ``/.well-known/...``,
     ``/oauth/...``) and unauthenticated requests pass through — the upstream
     401 handler runs before us, so a request that would 401 must not 429.
+    ``limiter`` replaces the per-user limiter only.
 
     Body buffering is required because all MCP traffic flows through one
     endpoint and we need ``params.name`` for per-tool buckets. We replay the
@@ -256,6 +300,16 @@ def with_rate_limit(app: ASGIApp, limiter: RateLimiter | None = None) -> ASGIApp
             await app(scope, receive, send)
             return
         path = scope.get("path", "")
+        if path in rate_limit.OAUTH_PER_SOURCE_PER_MIN:
+            decision = rate_limit.oauth_limiter().check(_source_key(scope), path)
+            if not decision.allowed:
+                logger.info(
+                    "rate_limited oauth path=%s retry_after=%d",
+                    path,
+                    decision.retry_after_seconds,
+                )
+                await _send_429(send, decision)
+                return
         if _is_public_path(path):
             await app(scope, receive, send)
             return
@@ -319,21 +373,7 @@ def with_rate_limit(app: ASGIApp, limiter: RateLimiter | None = None) -> ASGIApp
                 tool_name or "global",
                 decision.retry_after_seconds,
             )
-            retry_after = str(decision.retry_after_seconds).encode("ascii")
-            body = (
-                f'{{"error":"rate_limited","retry_after":{decision.retry_after_seconds}}}'
-            ).encode()
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": 429,
-                    "headers": [
-                        [b"content-type", b"application/json"],
-                        [b"retry-after", retry_after],
-                    ],
-                }
-            )
-            await send({"type": "http.response.body", "body": body})
+            await _send_429(send, decision)
             return
 
         # Replay the buffered body to the inner app: yield one http.request
@@ -399,9 +439,12 @@ def build_app() -> ASGIApp:
     loaded_clients = _truncate_to_cap(
         load_registered_clients(), oauth_state.MAX_ENTRIES_PER_DICT, "registered clients"
     )
-    oauth_state.registered_clients.update(loaded_clients)
+    # Loaded newest first; eviction takes from the front, so insert oldest first.
+    oauth_state.registered_clients.update(reversed(loaded_clients.items()))
     proactive_refresh()
-    return with_user_context(with_rate_limit(mcp.streamable_http_app()))
+    http_app = mcp.streamable_http_app()
+    http_app.add_exception_handler(oauth_state.StoreFullError, store_full_response)
+    return with_user_context(with_rate_limit(http_app))
 
 
 app = build_app()
