@@ -171,3 +171,78 @@ async def test_code_from_session_flow_id_is_single_use(client: httpx.AsyncClient
     )
     assert r1.status_code == 200
     assert r2.status_code == 400
+
+
+async def test_code_from_session_appends_with_ampersand_when_query_present(
+    client: httpx.AsyncClient,
+) -> None:
+    """A redirect_uri that already has a query string must get `&code=`, not a second `?`."""
+    _seed_session("flow-4", redirect_uri="https://app/cb?x=1")
+    token = _make_supabase_jwt()
+    res = await client.post(
+        "/oauth/code-from-session",
+        json={"flow_id": "flow-4", "access_token": token},
+    )
+    assert res.status_code == 200
+    redirect_url = res.json()["redirect_url"]
+    assert redirect_url.startswith("https://app/cb?x=1&code=")
+
+
+async def test_code_from_session_rejects_unsafe_stored_redirect_uri(
+    client: httpx.AsyncClient,
+) -> None:
+    """Defence in depth: a session with an already-invalid redirect_uri (e.g. a
+    client registered before SEC-004 validation existed) must never reach the
+    browser-side navigation sink."""
+    _seed_session("flow-5", redirect_uri="javascript:alert(document.cookie)//")
+    token = _make_supabase_jwt()
+    res = await client.post(
+        "/oauth/code-from-session",
+        json={"flow_id": "flow-5", "access_token": token},
+    )
+    assert res.status_code == 400
+    assert res.json()["error"] == "invalid_request"
+
+
+# ---------------------------------------------------------------------------
+# /oauth/flow-info (consent screen support, SEC-003)
+# ---------------------------------------------------------------------------
+
+
+async def test_flow_info_returns_client_name_and_redirect_host(
+    client: httpx.AsyncClient,
+) -> None:
+    oauth_state.registered_clients["test-client"] = {
+        "client_id": "test-client",
+        "client_name": "Claude",
+        "redirect_uris": ["https://app/cb"],
+    }
+    _seed_session("flow-6", redirect_uri="https://app/cb")
+    res = await client.post("/oauth/flow-info", json={"flow_id": "flow-6"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["client_name"] == "Claude"
+    assert body["redirect_host"] == "app"
+
+
+async def test_flow_info_does_not_consume_the_session(client: httpx.AsyncClient) -> None:
+    oauth_state.registered_clients["test-client"] = {
+        "client_id": "test-client",
+        "client_name": "Claude",
+        "redirect_uris": ["https://app/cb"],
+    }
+    _seed_session("flow-7", redirect_uri="https://app/cb")
+    info_res = await client.post("/oauth/flow-info", json={"flow_id": "flow-7"})
+    assert info_res.status_code == 200
+
+    token = _make_supabase_jwt()
+    completion_res = await client.post(
+        "/oauth/code-from-session",
+        json={"flow_id": "flow-7", "access_token": token},
+    )
+    assert completion_res.status_code == 200
+
+
+async def test_flow_info_rejects_invalid_flow_id(client: httpx.AsyncClient) -> None:
+    res = await client.post("/oauth/flow-info", json={"flow_id": "does-not-exist"})
+    assert res.status_code == 400

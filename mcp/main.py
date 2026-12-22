@@ -68,8 +68,9 @@ GUIDE_NUDGE = " If you have not already, read the kindred://guide resource for u
 mcp.tool(
     description=(
         "Call at the end of a session. Always confirm the summary with the user "
-        "before saving. Ask the user for a single mood word and the full conversation "
-        "transcript before calling." + GUIDE_NUDGE
+        "before saving. Ask the user for a single mood word. Include the conversation "
+        "transcript only if the user wants it saved; Kindred discards transcripts when "
+        "the user has turned transcript saving off." + GUIDE_NUDGE
     ),
 )(audited("save_entry")(entry_tools.save_entry))
 
