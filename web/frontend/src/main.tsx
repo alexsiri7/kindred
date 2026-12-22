@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, RouterProvider } from 'react-router'
 import './index.css'
+import { scrubOptions } from './lib/sentry'
 import './lib/supabase'
 
 if (import.meta.env.VITE_SENTRY_DSN) {
@@ -11,6 +12,7 @@ if (import.meta.env.VITE_SENTRY_DSN) {
     integrations: [Sentry.browserTracingIntegration()],
     tracesSampleRate: 0.1,
     environment: 'production',
+    ...scrubOptions,
   })
 }
 import { Layout } from './components/Layout'
