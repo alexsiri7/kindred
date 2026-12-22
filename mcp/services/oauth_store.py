@@ -2,7 +2,7 @@
 
 Wraps the two long-lived in-memory dicts in oauth_state:
   - refresh_tokens (30-day TTL): written on every token issuance/refresh,
-    deleted on consumption, loaded at startup.
+    deleted on consumption, expired rows purged and the rest loaded at startup.
   - registered_clients (no TTL): written on /oauth/register, never deleted,
     loaded at startup.
 
@@ -80,25 +80,28 @@ def save_refresh_token(token: str, entry: dict[str, Any]) -> None:
         )
 
 
-def delete_refresh_token(token: str) -> None:
+def delete_refresh_token(token: str) -> bool:
     """Delete a refresh token on consumption (token rotation).
 
-    Note: expired tokens are not deleted here — they are filtered at load time
-    by ``load_refresh_tokens`` (``expires_at > now``). Dead rows accumulate
-    until a manual or scheduled cleanup runs.
+    Returns False when the DB held no row for the token: the grant was revoked
+    behind this process's in-memory store, e.g. by the account-deletion
+    cascade. A DB failure returns True, so the server keeps working from
+    in-memory state like every other persistence call here.
     """
     try:
-        _client().rpc("delete_oauth_refresh_token", {"p_token": token}).execute()
+        res = _client().rpc("delete_oauth_refresh_token", {"p_token": token}).execute()
     except Exception:
         logger.exception(
             "oauth_store: failed to delete refresh token %s — "
             "token may be replayable after restart; consider manual cleanup",
             token[:8],
         )
+        return True
+    return res.data is not False
 
 
 def load_refresh_tokens() -> dict[str, dict[str, Any]]:
-    """Load all non-expired refresh tokens from DB. Called at startup."""
+    """Purge expired refresh tokens from DB and load the rest. Called at startup."""
     try:
         res = _client().rpc("load_oauth_refresh_tokens", {}).execute()
         rows = cast(list[dict[str, Any]], res.data or [])

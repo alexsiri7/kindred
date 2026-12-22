@@ -576,7 +576,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
             session = _authenticate_and_consume(
                 request, form, refresh_tokens, refresh_token, "Invalid or expired refresh_token"
             )
-            delete_refresh_token(refresh_token)
+            if not delete_refresh_token(refresh_token):
+                raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
             return _issue_token_response(
                 session["user_id"],
                 session.get("email"),
