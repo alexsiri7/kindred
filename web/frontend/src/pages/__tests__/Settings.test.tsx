@@ -206,5 +206,9 @@ describe('Settings — delete account', () => {
 
     await waitFor(() => expect(signOut).toHaveBeenCalled())
     expect(apiDelete).toHaveBeenCalledWith('/account')
+    // The delete request is authenticated by the session signOut() ends.
+    expect(apiDelete.mock.invocationCallOrder[0]).toBeLessThan(
+      signOut.mock.invocationCallOrder[0],
+    )
   })
 })
