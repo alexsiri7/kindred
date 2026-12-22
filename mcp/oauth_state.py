@@ -48,7 +48,8 @@ auth_codes: dict[str, Entry] = {}
 registered_clients: dict[str, Entry] = {}
 
 # hash_credential(refresh_token) -> {
-#   user_id, email, client_id, scope, expires_at
+#   user_id, email, client_id, scope, expires_at,
+#   family_id: hash_credential(first refresh token of the login)
 # }
 refresh_tokens: dict[str, Entry] = {}
 

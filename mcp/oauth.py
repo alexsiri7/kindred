@@ -49,6 +49,7 @@ from oauth_state import (
 from services.oauth_store import (
     StoreUnavailableError,
     delete_refresh_token,
+    revoke_refresh_token_family,
     save_refresh_token,
     save_registered_client,
 )
@@ -61,10 +62,8 @@ SESSION_TTL_SECONDS = 60 * 10  # 10 minutes
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 MAX_CLIENT_NAME_LENGTH = 100
-# Rotations allowed per login before the user has to log in again. It bounds how
-# far a reused refresh token can be behind the live one, so reuse is always found
-# (while SECRET_KEY is unchanged). Walking the whole chain costs about 3 ms.
-MAX_REFRESH_ROTATIONS = 750
+# Longest chain of key-derived tokens the previous version could issue (#185).
+LEGACY_CHAIN_LENGTH = 750
 
 WEB_APP_ORIGIN = "https://kindred.interstellarai.net"
 
@@ -246,61 +245,68 @@ def _pkce_s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def _rotation_count(token: str) -> int:
-    """How many rotations of its login preceded ``token``.
+def _login_root(token: str) -> str:
+    """The first refresh token of the login ``token`` belongs to.
 
-    Read from the ``<count>.`` prefix, which a login's first token does not have.
-    Only a token found in ``refresh_tokens`` is known to carry a true count.
+    Later tokens are ``<first token>~<random>``; no first token contains a ``~``.
+    ``upsert_oauth_refresh_token`` in migration 015 splits tokens the same way.
+    """
+    return token.split("~", 1)[0]
+
+
+def _legacy_successor(token: str) -> str:
+    """The token the previous version replaced ``token`` with (#185).
+
+    Only needed to trace tokens it rotated. Delete, with its caller's loop, once
+    this version has been deployed for ``REFRESH_TOKEN_TTL_SECONDS``.
     """
     match = re.match(r"([0-9]{1,4})\.", token)
-    return int(match[1]) if match else 0
-
-
-def _next_refresh_token(token: str) -> str:
-    """The token that replaces ``token`` when it is rotated.
-
-    Deriving it links a login's tokens without storing the used ones, and only
-    the holder of ``SECRET_KEY`` can compute it.
-    """
+    count = int(match[1]) if match else 0
     digest = hmac.digest(
         settings.secret_key.encode(), b"refresh-token-successor:" + token.encode(), "sha256"
     )
-    successor = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return f"{_rotation_count(token) + 1}.{successor}"
+    return f"{count + 1}.{base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')}"
+
+
+def _live_key_of_login(token: str) -> str | None:
+    """Key of the live refresh token of the login that ``token`` belongs to."""
+    live = {entry.get("family_id"): key for key, entry in refresh_tokens.items()}
+    family_id = hash_credential(_login_root(token))
+    for _ in range(LEGACY_CHAIN_LENGTH):
+        if family_id in live:
+            return live[family_id]
+        token = _legacy_successor(token)
+        family_id = hash_credential(token)
+    return live.get(family_id)
 
 
 def _revoke_if_reused(request: Request, form: Any, token: str) -> None:
-    """Revoke the live refresh token descended from ``token``, if there is one.
+    """Revoke the live refresh token of the login ``token`` belongs to, if any.
 
-    A live descendant proves ``token`` was already rotated, so it may be stolen,
-    and which holder is the thief is unknown (OAuth 2.1 §4.3.1, RFC 9700
-    §4.14.2). The client authenticates first, as for any other use of the grant.
+    ``token`` is not live, so it was already rotated and may be stolen, and which
+    holder is the thief is unknown (OAuth 2.1 §4.3.1, RFC 9700 §4.14.2). The
+    client authenticates first, as for any other use of the grant.
     """
-    for _ in range(MAX_REFRESH_ROTATIONS - _rotation_count(token)):
-        token = _next_refresh_token(token)
-        key = hash_credential(token)
-        if key not in refresh_tokens:
-            continue
-        entry = cleanup_and_get(refresh_tokens, key)
-        if not entry:
-            return
-        _authenticate_client(request, form, str(entry.get("client_id", "")))
-        cleanup_and_pop(refresh_tokens, key)
-        logger.warning(
-            "MCP OAuth: rotated refresh token reused for client %s, user %s; grant revoked",
-            entry["client_id"],
-            entry["user_id"],
-        )
-        try:
-            delete_refresh_token(token)
-        except StoreUnavailableError:
-            logger.error(
-                "MCP OAuth: revoked refresh token %s for client %s is still persisted; "
-                "it returns on restart",
-                key[:8],
-                entry["client_id"],
-            )
+    key = _live_key_of_login(token)
+    entry = cleanup_and_get(refresh_tokens, key) if key else None
+    if not key or not entry:
         return
+    _authenticate_client(request, form, str(entry.get("client_id", "")))
+    cleanup_and_pop(refresh_tokens, key)
+    logger.warning(
+        "MCP OAuth: rotated refresh token reused for client %s, user %s; grant revoked",
+        entry["client_id"],
+        entry["user_id"],
+    )
+    try:
+        revoke_refresh_token_family(entry["family_id"], key)
+    except StoreUnavailableError:
+        logger.error(
+            "MCP OAuth: revoked refresh token %s for client %s is still persisted; "
+            "it returns on restart",
+            key[:8],
+            entry["client_id"],
+        )
 
 
 def _issue_token_response(
@@ -319,6 +325,7 @@ def _issue_token_response(
         "scope": scope,
         "expires_at": now + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS),
         "access_token_issued_at": now,
+        "family_id": hash_credential(_login_root(refresh_token)),
     }
     cleanup_and_store(refresh_tokens, hash_credential(refresh_token), entry)
     save_refresh_token(refresh_token, entry)
@@ -660,13 +667,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
             if not refresh_token:
                 raise HTTPException(status_code=400, detail="refresh_token is required")
             key = hash_credential(refresh_token)
-            live = cleanup_and_get(refresh_tokens, key)
-            if not live:
+            if not cleanup_and_get(refresh_tokens, key):
                 _revoke_if_reused(request, form, refresh_token)
-            elif _rotation_count(refresh_token) >= MAX_REFRESH_ROTATIONS:
-                # Not consumed: replaying an older token must still find it.
-                _authenticate_client(request, form, str(live.get("client_id", "")))
-                raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
             session = _authenticate_and_consume(
                 request,
                 form,
@@ -688,7 +690,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 session.get("email"),
                 session["client_id"],
                 session.get("scope", "mcp"),
-                _next_refresh_token(refresh_token),
+                f"{_login_root(refresh_token)}~{secrets.token_urlsafe(32)}",
             )
 
         if grant_type != "authorization_code":

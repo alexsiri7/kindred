@@ -121,6 +121,30 @@ If the token is compromised or expired:
 
 Deploys will fail with an auth error while the token is invalid; they resume automatically on the next push after the secret is updated.
 
+## Replacing SECRET_KEY
+
+`SECRET_KEY` signs the access tokens the `mcp` service issues. If it leaks,
+anyone holding it can forge one, so replace it at once.
+
+1. Until 30 days after the version with migration
+   `015_refresh_token_family.sql` is deployed, first run this in the Supabase
+   SQL editor, whatever the reason for the change:
+
+   ```sql
+   delete from oauth_refresh_tokens;
+   ```
+
+   The version before it derived refresh tokens from the key, so a leaked key
+   and a used refresh token give the live one, and after a key change reuse of
+   those tokens is no longer detected. Everyone has to log in again. After
+   those 30 days, skip this step.
+2. Set the new `SECRET_KEY` in Railway → `mcp` → Variables and restart `mcp`.
+   The restart also drops the refresh tokens that step 1 deleted from the
+   server's memory.
+
+All access tokens stop working at the restart. Clients whose refresh tokens
+were kept get new ones without logging in.
+
 ## Current status
 
 **Pending operator setup**: The `RAILWAY_TOKEN` GitHub Actions secret has **not been set**.

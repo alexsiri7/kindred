@@ -131,6 +131,26 @@ def delete_refresh_token(token: str) -> bool:
     return res.data is not False
 
 
+def revoke_refresh_token_family(family_id: str, live_token_hash: str) -> None:
+    """Delete every persisted refresh token of a login.
+
+    The live token is also matched by its own hash, because a row saved before
+    migration 015 ran has no family.
+
+    Raises ``StoreUnavailableError`` when the delete fails.
+    """
+    try:
+        _client().rpc(
+            "revoke_oauth_refresh_token_family",
+            {"p_family_id": family_id, "p_token_hash": live_token_hash},
+        ).execute()
+    except PersistenceDisabledError:
+        return
+    except Exception as exc:
+        logger.exception("oauth_store: failed to revoke refresh token family %s", family_id[:8])
+        raise StoreUnavailableError from exc
+
+
 def load_refresh_tokens() -> dict[str, dict[str, Any]]:
     """Purge expired refresh tokens from DB and load the rest, keyed by token hash.
 
@@ -142,6 +162,8 @@ def load_refresh_tokens() -> dict[str, dict[str, Any]]:
         result: dict[str, dict[str, Any]] = {}
         for row in rows:
             token_hash = _stored_hash(row.pop("token"))
+            # Null, or absent if migration 015 has not run yet: see that column's comment.
+            row["family_id"] = row.get("family_id") or token_hash
             # Re-parse datetime strings to datetime objects to match in-memory format
             for field in ("expires_at", "access_token_issued_at", "created_at"):
                 val = row.get(field)
