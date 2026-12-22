@@ -68,7 +68,8 @@ If you move, rename, or split a service directory, **also update**:
 
 CI builds both Dockerfiles at repo-root context (the `docker-build`
 job in `.github/workflows/ci.yml`), so build-context mismatches in
-the Dockerfiles themselves now fail at PR time. The Railway
+the Dockerfiles themselves now fail at PR time. The same job fails if
+either image runs as root or does not answer `/healthz`. The Railway
 dashboard's `Root Directory` and `Config-as-code Path` are still
 implicit and not exercised by CI — drift in those settings will
 still only fail at the next prod deploy.

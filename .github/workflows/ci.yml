@@ -68,6 +68,26 @@ jobs:
           cache-from: type=gha,scope=web
           cache-to: type=gha,mode=max,scope=web
 
+      - name: Check both images start as a non-root user
+        run: |
+          check_image() {
+            local name=$1 port=$2 uid
+            uid=$(docker run --rm --entrypoint id "$name:ci" -u)
+            if [ "$uid" = "0" ]; then
+              echo "::error::$name runs as root"
+              return 1
+            fi
+            docker run -d --name "$name" -p "$port:$port" "$name:ci"
+            if ! curl -fsS --retry 15 --retry-delay 1 --retry-all-errors \
+              "http://localhost:$port/healthz"; then
+              docker logs "$name"
+              echo "::error::$name did not answer /healthz as uid $uid"
+              return 1
+            fi
+          }
+          check_image kindred-mcp 8000
+          check_image kindred-web 8001
+
   unsafe-change-tests:
     # The unsafe-change check itself runs from the base branch
     # (pull_request_target), so a PR changing it is only tested here.
