@@ -24,10 +24,24 @@ const cardStyle: React.CSSProperties = {
   textAlign: 'center',
 }
 
+type ClientInfo = { client_name: string; redirect_host: string }
+
+export function safeRedirect(raw: string): string {
+  const u = new URL(raw)
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)
+  if (u.protocol === 'https:' || (u.protocol === 'http:' && loopback)) return u.toString()
+  throw new Error('Refusing to redirect to an unsafe URL')
+}
+
 export function McpAuth() {
-  const [status, setStatus] = useState<'starting' | 'completing' | 'done' | 'error'>('starting')
+  const [status, setStatus] = useState<
+    'starting' | 'completing' | 'consent' | 'done' | 'error'
+  >('starting')
   const [errorMsg, setErrorMsg] = useState('')
+  const [clientInfo, setClientInfo] = useState<ClientInfo | null>(null)
   const ran = useRef(false)
+  const tokenRef = useRef('')
+  const completeFlowRef = useRef<(accessToken: string) => void>(() => {})
 
   useEffect(() => {
     if (ran.current) return
@@ -69,11 +83,33 @@ export function McpAuth() {
           throw new Error(`Server error ${resp.status}: ${text}`)
         }
         const { redirect_url } = (await resp.json()) as { redirect_url: string }
+        const target = safeRedirect(redirect_url)
         sessionStorage.removeItem('mcp_flow_id')
         setStatus('done')
         setTimeout(() => {
-          window.location.href = redirect_url
+          window.location.assign(target)
         }, 600)
+      } catch (err) {
+        setStatus('error')
+        setErrorMsg(String(err))
+      }
+    }
+    completeFlowRef.current = (accessToken: string) => void completeFlow(accessToken)
+
+    async function showConsent(accessToken: string) {
+      tokenRef.current = accessToken
+      try {
+        const resp = await fetch(`${MCP_BASE}/oauth/flow-info`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ flow_id: storedFlowId }),
+        })
+        if (!resp.ok) {
+          const text = await resp.text()
+          throw new Error(`Server error ${resp.status}: ${text}`)
+        }
+        setClientInfo((await resp.json()) as ClientInfo)
+        setStatus('consent')
       } catch (err) {
         setStatus('error')
         setErrorMsg(String(err))
@@ -85,14 +121,14 @@ export function McpAuth() {
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (session) {
         subscription.unsubscribe()
-        void completeFlow(session.access_token)
+        void showConsent(session.access_token)
       }
     })
 
     void supabase.auth.getSession().then(({ data }) => {
       if (data.session) {
         subscription.unsubscribe()
-        void completeFlow(data.session.access_token)
+        void showConsent(data.session.access_token)
       }
     })
 
@@ -104,6 +140,46 @@ export function McpAuth() {
       <KindredWordmark markSize={32} />
     </div>
   )
+
+  if (status === 'consent' && clientInfo) {
+    return (
+      <div style={wrapStyle}>
+        <div style={cardStyle}>
+          {brandRow}
+          <p style={{ fontSize: 'var(--fs-sm)', margin: '0 0 var(--sp-5)' }}>
+            <strong>{clientInfo.client_name}</strong> wants access to your Kindred journal:
+            entries, transcripts, patterns and search.
+            <br />
+            After you approve, you&apos;ll be sent to <strong>{clientInfo.redirect_host}</strong>.
+          </p>
+          <p style={{ color: 'var(--ink-3)', fontSize: 'var(--fs-sm)', margin: '0 0 var(--sp-5)' }}>
+            Only continue if you started this connection from your AI app. Unfamiliar app?
+            Don&apos;t allow.
+          </p>
+          <div style={{ display: 'flex', gap: 'var(--sp-3)', justifyContent: 'center' }}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                sessionStorage.removeItem('mcp_flow_id')
+                window.location.href = '/app/connect'
+              }}
+            >
+              Deny
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setStatus('completing')
+                completeFlowRef.current(tokenRef.current)
+              }}
+            >
+              Allow
+            </Button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   if (status === 'error') {
     return (
