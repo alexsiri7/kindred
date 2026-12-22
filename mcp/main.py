@@ -133,6 +133,10 @@ mcp.tool(
 # ---------------------------------------------------------------------------
 # Resource (loaded from disk per call so edits don't require a restart)
 # ---------------------------------------------------------------------------
+def _read_guide_text() -> str:
+    return (PROMPTS_DIR / "kindred-guide.md").read_text(encoding="utf-8")
+
+
 @mcp.resource(
     uri="kindred://guide",
     name="Kindred Guide",
@@ -143,7 +147,7 @@ mcp.tool(
     mime_type="text/markdown",
 )
 def kindred_guide() -> str:
-    return (PROMPTS_DIR / "kindred-guide.md").read_text(encoding="utf-8")
+    return _read_guide_text()
 
 
 @mcp.tool(
@@ -155,7 +159,7 @@ def kindred_guide() -> str:
     annotations=ToolAnnotations(readOnlyHint=True),
 )
 def read_guide() -> str:
-    return (PROMPTS_DIR / "kindred-guide.md").read_text(encoding="utf-8")
+    return _read_guide_text()
 
 
 # ---------------------------------------------------------------------------
