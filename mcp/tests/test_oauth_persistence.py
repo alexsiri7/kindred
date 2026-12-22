@@ -124,7 +124,31 @@ def test_save_registered_client_calls_upsert(mock_client) -> None:
     mock_client().rpc.assert_called_once()
     call_args = mock_client().rpc.call_args
     assert call_args[0][0] == "upsert_oauth_registered_client"
-    assert call_args[0][1]["p_client_id"] == "c1"
+    params = call_args[0][1]
+    assert params["p_client_id"] == "c1"
+    # jsonb parameters: an encoded string would be stored as a string, not an array
+    assert params["p_redirect_uris"] == ["http://localhost/callback"]
+    assert params["p_grant_types"] == ["authorization_code"]
+    assert params["p_response_types"] == ["code"]
+
+
+@patch("services.oauth_store._client")
+def test_save_registered_client_null_grant_types_uses_defaults(mock_client) -> None:
+    """The columns are NOT NULL, so a null would leave the client unpersisted."""
+    from services.oauth_store import save_registered_client
+
+    save_registered_client(
+        "c1",
+        {
+            "client_secret": "s3cr3t",
+            "redirect_uris": ["http://localhost/callback"],
+            "grant_types": None,
+            "response_types": None,
+        },
+    )
+    params = mock_client().rpc.call_args[0][1]
+    assert params["p_grant_types"] == ["authorization_code"]
+    assert params["p_response_types"] == ["code"]
 
 
 @patch("services.oauth_store._client")

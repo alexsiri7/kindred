@@ -7,6 +7,7 @@ import hashlib
 import secrets
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -17,6 +18,7 @@ import oauth
 import oauth_state
 import settings as settings_module
 from main import app
+from services.oauth_store import load_registered_clients
 
 SECRET = "test-secret-do-not-use-in-prod-needs-32-bytes-minimum"
 SUPABASE_URL = "https://supabase.test"
@@ -110,6 +112,35 @@ async def test_authorize_rejects_unknown_redirect_uri(client: httpx.AsyncClient)
         follow_redirects=False,
     )
     assert res.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("stored", "requested", "status"),
+    [
+        (["http://localhost:33418/cb"], "http://localhost:33418/cb", 302),
+        (["http://localhost:33418/cb"], "http://localhost:3341", 400),
+        # Rows persisted before #156 hold the list as an encoded string.
+        ('["http://localhost:33418/cb"]', "http://localhost:33418/cb", 302),
+        ('["http://localhost:33418/cb"]', "http://localhost:3341", 400),
+        # Registrations before #146 could store a bare string.
+        ('"http://localhost:33418/cb"', "http://localhost:3341", 400),
+    ],
+)
+async def test_authorize_matches_reloaded_redirect_uri_exactly(
+    client: httpx.AsyncClient, stored: object, requested: str, status: int
+) -> None:
+    with patch("services.oauth_store._client") as db:
+        db().rpc().execute.return_value = MagicMock(
+            data=[{"client_id": "c1", "client_secret": "s", "redirect_uris": stored}]
+        )
+        oauth_state.registered_clients.update(load_registered_clients())
+    _v, challenge = _pkce_pair()
+    res = await client.get(
+        "/oauth/authorize",
+        params={"client_id": "c1", "redirect_uri": requested, "code_challenge": challenge},
+        follow_redirects=False,
+    )
+    assert res.status_code == status
 
 
 async def test_authorize_rejects_missing_code_challenge(client: httpx.AsyncClient) -> None:
