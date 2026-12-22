@@ -5,8 +5,11 @@
 -- the credential. Existing credentials keep working: they are hashed in place.
 -- The values are 256-bit random strings, so they need no salt or slow hash.
 --
--- The functions keep taking the raw credential, so server versions from before
--- and after this change both work against this schema.
+-- The functions keep taking the raw credential, so an MCP server from before
+-- this change that is already running keeps working. One that restarts after
+-- this migration takes the hashes it loads for raw values: it refuses OAuth
+-- refreshes and valid client secrets, and accepts a stored secret hash as the
+-- secret. Fix forward instead of rolling back.
 
 create function credential_hash(p_credential text)
 returns text
@@ -17,14 +20,10 @@ set search_path = pg_catalog
 as $$
     select encode(sha256(convert_to(p_credential, 'UTF8')), 'hex');
 $$;
-revoke all on function credential_hash(text) from public, anon, authenticated;
 
--- Security definer so that a user minting a connector token under RLS can fire
--- them without being able to call credential_hash.
 create function hash_token_on_insert()
 returns trigger
 language plpgsql
-security definer
 set search_path = public
 as $$
 begin
@@ -32,14 +31,12 @@ begin
     return new;
 end;
 $$;
-revoke all on function hash_token_on_insert() from public, anon, authenticated;
 
 -- The server saves clients from memory, where it holds only the hash, so a
 -- value that already is one is kept. Raw secrets are 43 characters.
 create function hash_client_secret_on_write()
 returns trigger
 language plpgsql
-security definer
 set search_path = public
 as $$
 begin
@@ -49,10 +46,12 @@ begin
     return new;
 end;
 $$;
-revoke all on function hash_client_secret_on_write() from public, anon, authenticated;
 
 -- Created before the rows are converted: each lock holds back concurrent
--- writes, which then go through the trigger.
+-- inserts and upserts, which then go through the trigger. A connector look-up
+-- or refresh-token delete that waits on these locks still compares the raw
+-- value and finds no row, so that one request is refused. A refused look-up
+-- succeeds on retry; a refused OAuth refresh may need a reconnect.
 create trigger connector_tokens_hash_token
     before insert on connector_tokens
     for each row execute function hash_token_on_insert();
