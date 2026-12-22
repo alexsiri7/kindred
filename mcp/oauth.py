@@ -62,6 +62,14 @@ _CORS_HEADERS = {
 }
 
 
+def _cors_error(error: str, description: str, status: int = 400) -> JSONResponse:
+    return JSONResponse(
+        {"error": error, "error_description": description},
+        status_code=status,
+        headers=_CORS_HEADERS,
+    )
+
+
 def _base_url() -> str:
     """Public base URL of the MCP server (no trailing slash). Raises 501 if unset."""
     if not settings.mcp_base_url:
@@ -490,11 +498,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
         try:
             body = await request.json()
         except Exception:
-            return JSONResponse(
-                {"error": "invalid_request", "error_description": "JSON body required"},
-                status_code=400,
-                headers=_CORS_HEADERS,
-            )
+            return _cors_error("invalid_request", "JSON body required")
 
         flow_id = str(body.get("flow_id", ""))
         access_token = str(body.get("access_token", ""))
@@ -507,38 +511,19 @@ def register_routes(mcp_obj: FastMCP) -> None:
         )
 
         if not flow_id or not access_token:
-            return JSONResponse(
-                {
-                    "error": "invalid_request",
-                    "error_description": "flow_id and access_token required",
-                },
-                status_code=400,
-                headers=_CORS_HEADERS,
-            )
+            return _cors_error("invalid_request", "flow_id and access_token required")
 
         session = cleanup_and_pop(oauth_sessions, flow_id)
         if not session:
-            return JSONResponse(
-                {"error": "invalid_request", "error_description": "Invalid or expired flow_id"},
-                status_code=400,
-                headers=_CORS_HEADERS,
-            )
+            return _cors_error("invalid_request", "Invalid or expired flow_id")
 
         user_data = await _verify_supabase_token(access_token)
         if user_data is None:
-            return JSONResponse(
-                {"error": "server_error", "error_description": "Token verification failed"},
-                status_code=400,
-                headers=_CORS_HEADERS,
-            )
+            return _cors_error("server_error", "Token verification failed")
         user_id = user_data.get("id")
         email = user_data.get("email")
         if not user_id:
-            return JSONResponse(
-                {"error": "server_error", "error_description": "No user ID in token"},
-                status_code=400,
-                headers=_CORS_HEADERS,
-            )
+            return _cors_error("server_error", "No user ID in token")
 
         kindred_auth_code = secrets.token_urlsafe(32)
         cleanup_and_store(
