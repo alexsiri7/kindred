@@ -53,6 +53,12 @@ If you move, rename, or split a service directory, **also update**:
 5. The Service tables in this runbook (`docs/runbook-railway.md`).
 6. The web service's `Required build args` list (here and the `ARG`
    lines in `web/Dockerfile`) if a `VITE_*` variable is added or removed.
+7. The Content-Security-Policy in `web/frontend/csp.ts` if the frontend
+   starts loading from or connecting to a new external origin. The policy
+   applies only to the built app, so `npm run dev` will not show a missing
+   origin. `VITE_API_BASE_URL`, `VITE_MCP_BASE_URL`, `VITE_SUPABASE_URL` and
+   `VITE_SENTRY_DSN` must each be a full http(s) URL, empty, or start with
+   `/`; the build fails otherwise.
 
 CI builds both Dockerfiles at repo-root context (the `docker-build`
 job in `.github/workflows/ci.yml`), so build-context mismatches in

@@ -23,12 +23,14 @@ import main as main_module
 _BACKEND_DIR = Path(main_module.__file__).resolve().parent
 _STATIC_DIR = _BACKEND_DIR / "static"
 _SECRET_FILE = _BACKEND_DIR / "secret.txt"
+_CSP = "default-src 'self'; connect-src 'self' https://api.test"
 
 
 @pytest.fixture
 def spa_client() -> Iterator[TestClient]:
     (_STATIC_DIR / "assets").mkdir(parents=True)
     (_STATIC_DIR / "index.html").write_text("<html>index</html>")
+    (_STATIC_DIR / "csp.txt").write_text(_CSP)
     _SECRET_FILE.write_text("TOP SECRET")
     try:
         importlib.reload(main_module)
@@ -90,3 +92,10 @@ def test_real_asset_is_still_served(spa_client: TestClient) -> None:
     res = spa_client.get("/index.html")
     assert res.status_code == 200
     assert res.text == "<html>index</html>"
+
+
+def test_app_pages_send_the_built_policy_and_docs_do_not(
+    spa_client: TestClient,
+) -> None:
+    assert spa_client.get("/patterns").headers["content-security-policy"] == _CSP
+    assert spa_client.get("/docs").headers["content-security-policy"] != _CSP

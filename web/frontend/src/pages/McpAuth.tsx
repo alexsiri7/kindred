@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { DEFAULT_MCP_BASE } from '../lib/origins'
 import { supabase } from '../lib/supabase'
 import { KindredWordmark } from '../components/Brand'
 import { Button } from '../components/Button'
 
-const MCP_BASE = import.meta.env.VITE_MCP_BASE_URL ?? 'https://kindred-mcp.interstellarai.net'
+const MCP_BASE = import.meta.env.VITE_MCP_BASE_URL ?? DEFAULT_MCP_BASE
 
 const wrapStyle: React.CSSProperties = {
   minHeight: '100vh',
