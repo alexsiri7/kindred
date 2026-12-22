@@ -133,19 +133,19 @@ def load_refresh_tokens() -> dict[str, dict[str, Any]]:
 
 def save_registered_client(client_id: str, entry: dict[str, Any]) -> None:
     """Upsert a registered client record. Called on /oauth/register."""
-    redirect_uris = entry.get("redirect_uris", [])
-    grant_types = entry.get("grant_types", ["authorization_code"])
-    response_types = entry.get("response_types", ["code"])
+    # The columns are NOT NULL, and a registration may send these two as null.
+    grant_types = entry.get("grant_types") or ["authorization_code"]
+    response_types = entry.get("response_types") or ["code"]
     try:
         _client().rpc(
             "upsert_oauth_registered_client",
             {
                 "p_client_id": client_id,
                 "p_client_secret": entry["client_secret"],
-                "p_redirect_uris": json.dumps(redirect_uris),
+                "p_redirect_uris": entry.get("redirect_uris", []),
                 "p_client_name": entry.get("client_name", ""),
-                "p_grant_types": json.dumps(grant_types),
-                "p_response_types": json.dumps(response_types),
+                "p_grant_types": grant_types,
+                "p_response_types": response_types,
                 "p_token_endpoint_auth_method": entry.get(
                     "token_endpoint_auth_method", "client_secret_post"
                 ),
@@ -156,12 +156,26 @@ def save_registered_client(client_id: str, entry: dict[str, Any]) -> None:
         logger.exception("oauth_store: failed to persist registered client %s", client_id)
 
 
+def _redirect_uri_list(stored: Any) -> list[Any]:
+    """A persisted ``redirect_uris`` value as the list exact matching needs.
+
+    Rows written before #156 hold the list as a JSON-encoded string, and
+    registrations before #146 could store something other than a list; those
+    match no redirect URI, so the client has to register again.
+    """
+    uris = json.loads(stored) if isinstance(stored, str) else stored
+    return uris if isinstance(uris, list) else []
+
+
 def load_registered_clients() -> dict[str, dict[str, Any]]:
     """Load all registered clients from DB. Called at startup."""
     try:
         res = _client().rpc("load_oauth_registered_clients", {}).execute()
         rows = cast(list[dict[str, Any]], res.data or [])
-        result = {row["client_id"]: row for row in rows}
+        result = {
+            row["client_id"]: {**row, "redirect_uris": _redirect_uri_list(row["redirect_uris"])}
+            for row in rows
+        }
         logger.info("oauth_store: loaded %d registered client(s) from DB", len(result))
         return result
     except Exception:
