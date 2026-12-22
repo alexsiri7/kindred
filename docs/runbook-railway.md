@@ -160,24 +160,49 @@ Missing Supabase secrets skip the migration with a warning and leave the run
 green. To confirm that a migration ran, check that the "Apply migrations to
 prod" step was not skipped.
 
+The production job names the `production` environment, so GitHub also records a
+deployment for each run of it. In the deployments list, those records are
+migrations; Railway's own are named `<project> / production`.
+
 ### Retrying a migration
 
 - Re-run the failed jobs of the CI run on `main`. `supabase db push` applies
-  only the migrations missing from the database. `deploy.yml` ignores re-runs,
-  so start it manually on `main` afterwards if you use CI-driven deploys.
+  only the migrations missing from the database.
 - Or run the **Migrate** workflow manually on `main`. It is skipped on any other
   branch, and fails unless the commit already has a successful CI run. A failed
   migration fails its CI run, so in that case run CI manually on `main` first.
+
+Neither path deploys the code. A failed migration also stopped the deploy of
+its commit, and `deploy.yml` ignores re-runs and manual CI runs. Once the
+migration has succeeded, start `deploy.yml` manually on `main` if you use
+CI-driven deploys. If Railway deploys with **Wait for CI** on, check in Railway
+that the commit was deployed, and deploy it there if it was skipped.
+
+If the push fails with "Remote migration versions not found in local migrations
+directory", a newer commit has already migrated the database, including this
+commit's files. Do not retry the older run, and do not run the
+`supabase migration repair` command the CLI suggests: it would mark an applied
+migration as not applied. To confirm that the schema is current, run **Migrate**
+on `main`.
 
 ### Restricting the production credentials
 
 A manual run uses the workflow file of the selected branch, so anyone who can
 push a branch can remove the checks above and run it. Only repository settings
-can close that. In GitHub Settings → Environments → `production`:
+can close that. In GitHub Settings → Environments → `production` (create it if it
+is missing; `kindred / production` is Railway's and is not used here):
 
 1. Restrict deployment branches to `main`.
 2. Add `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD` as environment secrets.
-3. Confirm that a migration still runs, then delete the repository-level copies.
+   Keep the values at hand until step 3 is confirmed; GitHub does not show them
+   again.
+3. Delete the repository-level copies, then run **Migrate** on `main` and confirm
+   that "Apply migrations to prod" was not skipped. Checking before the deletion
+   is not enough: a missing or misnamed environment secret falls back to the
+   repository copy. If the step was skipped, correct the environment secrets, or
+   restore the repository copies until you can.
+   From then on, rotate these secrets only in the environment. A repository copy
+   would not be used by production, and would reopen the bypass above.
    Staging also reads `SUPABASE_ACCESS_TOKEN`, so it needs its own environment
    before it can be configured.
 4. Optional: add required reviewers. Every push to `main` then waits for

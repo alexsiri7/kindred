@@ -88,7 +88,7 @@ jobs:
           if [ -z "${SUPABASE_ACCESS_TOKEN//[[:space:]]/}" ]; then missing+=("SUPABASE_ACCESS_TOKEN"); fi
           if [ -z "${SUPABASE_DB_PASSWORD//[[:space:]]/}" ]; then missing+=("SUPABASE_DB_PASSWORD"); fi
           if [ ${#missing[@]} -gt 0 ]; then
-            echo "::warning::Skipping prod migration — required secrets not configured: ${missing[*]}. Add them in Settings → Secrets and variables → Actions."
+            echo "::warning::Skipping prod migration — required secrets not configured: ${missing[*]}. See 'Restricting the production credentials' in docs/runbook-railway.md for where they belong."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
