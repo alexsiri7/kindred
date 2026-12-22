@@ -144,3 +144,19 @@ A sub-minute `failure` status almost always means the Dockerfile
 couldn't `COPY` something it expected. Verify the service's
 **Root Directory** and **Config-as-code Path** match the table
 above before retrying.
+
+## Diagnosing a failed tool call
+
+When an MCP tool fails and the server does not recognise the failure as the
+caller's mistake, the client sees only
+`Kindred had an internal error (reference <id>)`. A few rare bad arguments, such
+as an unknown time zone (code `22023`), also end up here. To find the cause:
+
+1. Search the `mcp` service's Railway logs for the reference. The
+   `tool_failed` line gives the exception type and, for database errors, the
+   Postgres or PostgREST code.
+2. Look up the same ID in Sentry for the stack trace. Without `SENTRY_DSN`,
+   only the log line exists.
+
+Neither place holds the exception's message, because database errors quote the
+journal row they rejected.

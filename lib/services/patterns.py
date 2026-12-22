@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from lib import db
+from lib.errors import InvalidInputError, NotFoundError
 
 
 def list_patterns(
@@ -19,7 +20,7 @@ def get_pattern(
 ) -> dict[str, Any]:
     row = db.get_pattern(user_id, jwt_token, name_or_id)
     if row is None:
-        raise LookupError(f"pattern not found: {name_or_id}")
+        raise NotFoundError(f"pattern not found: {name_or_id}")
     return row
 
 
@@ -46,7 +47,7 @@ def log_occurrence(
     notes: str | None = None,
 ) -> str:
     if intensity is not None and not (1 <= intensity <= 5):
-        raise ValueError("intensity must be between 1 and 5")
+        raise InvalidInputError("intensity must be between 1 and 5")
 
     pattern = db.find_pattern_by_name(user_id, jwt_token, pattern_name)
     if pattern is None:
@@ -65,7 +66,7 @@ def log_occurrence(
 
     entry = db.get_entry_by_id(user_id, jwt_token, entry_id)
     if entry is None:
-        raise LookupError(f"entry not found: {entry_id}")
+        raise NotFoundError(f"entry not found: {entry_id}")
     occurrence_date = str(entry["date"])
 
     occurrence_id = db.insert_occurrence(
@@ -98,7 +99,7 @@ def list_occurrences(
     except ValueError:
         pattern = db.find_pattern_by_name(user_id, jwt_token, pattern_name_or_id)
         if pattern is None:
-            raise LookupError(
+            raise NotFoundError(
                 f"pattern not found: {pattern_name_or_id}"
             ) from None
         pattern_id = str(pattern["id"])
