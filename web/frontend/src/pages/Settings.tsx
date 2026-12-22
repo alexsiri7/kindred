@@ -5,6 +5,7 @@ import {
   type ConnectorTokenSummary,
   type UserSettings,
 } from '../api/client'
+import { pathSegment } from '../api/path'
 import { Button } from '../components/Button'
 import { Toggle } from '../components/Toggle'
 import { supabase } from '../lib/supabase'
@@ -216,7 +217,7 @@ export function Settings() {
       )
     )
       return
-    await api.post(`/connect/tokens/${id}/revoke`)
+    await api.post(`/connect/tokens/${pathSegment(id)}/revoke`)
     await refreshTokens()
   }
 
@@ -227,7 +228,7 @@ export function Settings() {
       )
     )
       return
-    await api.post(`/connect/tokens/${id}/revoke`)
+    await api.post(`/connect/tokens/${pathSegment(id)}/revoke`)
     const next = await api.post<ConnectorToken>('/connect/token')
     setReissued(next)
     await refreshTokens()

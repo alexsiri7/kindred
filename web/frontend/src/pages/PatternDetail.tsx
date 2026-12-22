@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { api, type Pattern } from '../api/client'
+import { pathSegment } from '../api/path'
 
 export function PatternDetail() {
   const { id } = useParams<{ id: string }>()
@@ -11,7 +12,7 @@ export function PatternDetail() {
   useEffect(() => {
     if (!id) return
     api
-      .get<Pattern>(`/patterns/${id}`)
+      .get<Pattern>(`/patterns/${pathSegment(id)}`)
       .then(setPattern)
       .catch((e: Error) => setError(e.message))
   }, [id])
