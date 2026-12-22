@@ -17,6 +17,10 @@ shared `lib/` package.
   - `SECRET_KEY` — at least 32 bytes and different from `SUPABASE_JWT_SECRET`;
     the service refuses to start otherwise
   - `MCP_BASE_URL`
+  - `MCP_ALLOWED_HOSTS` — comma-separated public hostnames, without scheme,
+    that clients use to reach the service, including any custom domain. The
+    server refuses to start on Railway without it, and `/mcp` requests to a
+    host not listed get a 421.
 
 ## Service: web
 
@@ -176,6 +180,10 @@ A sub-minute `failure` status almost always means the Dockerfile
 couldn't `COPY` something it expected. Verify the service's
 **Root Directory** and **Config-as-code Path** match the table
 above before retrying.
+
+If the `mcp` build succeeds but its healthcheck fails, look in the service
+logs for `MCP_ALLOWED_HOSTS is empty`. Set the variable for that environment
+and redeploy.
 
 ## Diagnosing a failed tool call
 

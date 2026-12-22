@@ -18,7 +18,7 @@ from mcp.types import ToolAnnotations
 import rate_limit
 from audit import audited
 from auth import current_user_id, resolve_user_id, resolve_user_id_from_jwt, validate_secret_key
-from settings import settings
+from settings import Settings, settings
 from tools import entries as entry_tools
 from tools import patterns as pattern_tools
 
@@ -28,20 +28,27 @@ PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 init_error_reporting(settings.sentry_dsn)
 
-_allowed_hosts = [h.strip() for h in settings.mcp_allowed_hosts.split(",") if h.strip()]
-if _allowed_hosts:
-    _transport_security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=_allowed_hosts,
-    )
-else:
-    _transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+def _transport_security(settings: Settings) -> TransportSecuritySettings:
+    allowed_hosts = [h.strip() for h in settings.mcp_allowed_hosts.split(",") if h.strip()]
+    if allowed_hosts:
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=allowed_hosts,
+        )
+    if settings.railway_environment_name:
+        raise RuntimeError(
+            "MCP_ALLOWED_HOSTS is empty. On Railway it must list this service's public "
+            "hostnames; see docs/runbook-railway.md."
+        )
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
 
 mcp: FastMCP = FastMCP(
     "Kindred",
     stateless_http=True,
     json_response=True,
-    transport_security=_transport_security,
+    transport_security=_transport_security(settings),
 )
 
 # ---------------------------------------------------------------------------

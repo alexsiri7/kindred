@@ -11,6 +11,8 @@ class Settings(CoreSettings):
     mcp_host: str = "0.0.0.0"
     mcp_port: int = 8000
     mcp_allowed_hosts: str = ""
+    # Set by Railway on every deployment; empty in local development and CI.
+    railway_environment_name: str = ""
 
     # Per-user rate limiting (#42). Window is fixed at 60 seconds; see rate_limit.py.
     # 0 disables the global cap; per-tool caps still apply if configured.
