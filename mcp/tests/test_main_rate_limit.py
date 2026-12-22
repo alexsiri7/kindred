@@ -12,7 +12,6 @@ import pytest
 from lib import db, embeddings
 from lib import rate_limit as lib_rate_limit
 
-import rate_limit
 import settings as settings_module
 
 USER_ID = "00000000-1111-2222-3333-444444444444"
