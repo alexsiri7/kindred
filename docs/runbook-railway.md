@@ -14,7 +14,8 @@ shared `lib/` package.
   - `SUPABASE_ANON_KEY`
   - `SUPABASE_SERVICE_ROLE_KEY` — used for server-internal OAuth token tables (issue #125)
   - `SUPABASE_JWT_SECRET`
-  - `SECRET_KEY`
+  - `SECRET_KEY` — at least 32 bytes and different from `SUPABASE_JWT_SECRET`;
+    the service refuses to start otherwise
   - `MCP_BASE_URL`
 
 ## Service: web

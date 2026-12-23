@@ -27,6 +27,7 @@ STORES = (
 @pytest.fixture(autouse=True)
 def _isolated_state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings_module.settings, "secret_key", "x" * 32)
+    monkeypatch.setattr(settings_module.settings, "mcp_base_url", "https://test.example.com")
     monkeypatch.setattr(settings_module.settings, "mcp_rate_limit_disabled", False)
     monkeypatch.setattr(oauth, "save_registered_client", lambda cid, entry: None)
     for store in STORES:

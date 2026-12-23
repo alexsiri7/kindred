@@ -17,7 +17,7 @@ from mcp.types import ToolAnnotations
 
 import rate_limit
 from audit import audited
-from auth import current_user_id, resolve_user_id, resolve_user_id_from_jwt
+from auth import current_user_id, resolve_user_id, resolve_user_id_from_jwt, validate_secret_key
 from settings import settings
 from tools import entries as entry_tools
 from tools import patterns as pattern_tools
@@ -427,6 +427,7 @@ def build_app() -> ASGIApp:
     # parse-and-discard rather than building the limiter so the cached
     # instance still resolves lazily on first request.
     rate_limit._parse_per_tool_config(settings.mcp_rate_limit_per_tool)
+    validate_secret_key()
     # Hydrate in-memory state from DB before _proactive_refresh() runs (issue #125)
     loaded_tokens = _truncate_to_cap(
         load_refresh_tokens(),
