@@ -105,3 +105,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Unit tests (system python3 + PyYAML)
         run: python3 -m unittest discover -s .github/deploy-guard
+
+  migrate:
+    # Runs only after every other CI job has passed. Being part of this run, it
+    # also keeps the run (and the deploy that waits for it) from completing
+    # before the schema is applied. Dispatched CI runs (daily build-drift) and
+    # pull requests never migrate.
+    # Guarded by .github/deploy-guard/test_migrate_guard.py.
+    name: Migrate
+    needs: [gates, docker-build, unsafe-change-tests, deploy-guard-tests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/migrate.yml
+    secrets: inherit

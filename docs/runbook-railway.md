@@ -97,12 +97,9 @@ is irrelevant — Railway always receives the full repo context including `lib/`
    Railway → (your project) → Settings → Tokens (not Account → Tokens, to
    limit blast radius to this project), then add it in GitHub Settings →
    Secrets and variables → Actions. Until the secret is set, the Deploy
-   workflow **skips silently on every `main` push** — CI stays green but
-   no code is deployed to Railway.
-
-   > **Complete this step to enable production deployments.** Every push to
-   > `main` is silently skipping the Railway deploy until `RAILWAY_TOKEN` is
-   > present. Nothing is broken, but nothing is shipping.
+   workflow **skips on every `main` push** and CI stays green. Once
+   **Deploy on push** is off (step 1), nothing deploys until this secret
+   is present, so do both steps together.
 
 3. **Railway dashboard → `web` service → Settings → Source**:
    - Set **Config-as-code Path**: `web/railway.toml`
@@ -150,6 +147,84 @@ anyone holding it can forge one, so replace it at once.
 All access tokens stop working at the restart. Clients whose refresh tokens
 were kept get new ones without logging in.
 
+## Database migrations
+
+`.github/workflows/migrate.yml` applies `supabase/migrations/` to staging (when
+its secrets are configured), then to production. On a push to `main` it runs as
+the `Migrate` job of the CI run, after every other CI job has passed. If any of
+them fails, nothing is migrated. Pull requests and dispatched CI runs never
+migrate.
+
+`deploy.yml` waits for the whole CI run, so it starts only after the migration
+has succeeded. Railway's GitHub integration waits only if **Wait for CI** is on
+(Railway dashboard → each service → Settings → Source). While it is off, new
+code goes live before its migration, and goes live without it if CI fails.
+
+Missing Supabase secrets skip the migration with a warning and leave the run
+green. To confirm that a migration ran, check that the "Apply migrations to
+prod" step was not skipped.
+
+The production job names the `production` environment, so GitHub also records a
+deployment for each run of it. In the deployments list, those records are
+migrations; Railway's own are named `<project> / production`.
+
+### Retrying a migration
+
+- Re-run the failed jobs of the CI run on `main`. `supabase db push` applies
+  only the migrations missing from the database.
+- Or run the **Migrate** workflow manually on `main`. It is skipped on any other
+  branch, and fails unless the commit already has a successful CI run. A failed
+  migration fails its CI run, so in that case run CI manually on `main` first.
+
+Neither path deploys the code. What the failure did to the deploy of its commit
+depends on how you deploy:
+
+- **Railway, with Wait for CI off**: the deploy did not wait, so the code is
+  probably already live without its migration. Retry the migration promptly;
+  no deploy is needed afterwards.
+- **Railway, with Wait for CI on**: the deploy was held back. Once the migration
+  has succeeded, check in Railway that the commit was deployed, and deploy it
+  there if it was skipped.
+- **CI-driven (`deploy.yml`)**: the deploy was skipped, and `deploy.yml` ignores
+  re-runs and manual CI runs. Once the migration has succeeded, start
+  `deploy.yml` manually on `main`.
+
+If the push fails with "Remote migration versions not found in local migrations
+directory", the database records a migration whose file is not in that commit.
+Do not run the `supabase migration repair` command the CLI suggests: it would
+mark an applied migration as not applied. What to do depends on the commit:
+
+- **Older than the latest `main`**: usually a newer commit has already migrated
+  the database, including this commit's files. Do not retry the older run. To
+  confirm that the schema is current, run **Migrate** on `main`.
+- **The latest `main`** (or that **Migrate** run fails the same way): an applied
+  migration file was removed or renamed, for example by a revert, or a migration
+  was applied from outside `main`. Put the file back on `main` under its original
+  name. To undo what it did, add a new migration.
+
+### Restricting the production credentials
+
+A manual run uses the workflow file of the selected branch, so anyone who can
+push a branch can remove the checks above and run it. Only repository settings
+can close that. In GitHub Settings → Environments → `production` (create it if it
+is missing; `kindred / production` is Railway's and is not used here):
+
+1. Restrict deployment branches to `main`.
+2. Add `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD` as environment secrets.
+   Keep the values at hand until step 3 is confirmed; GitHub does not show them
+   again.
+3. Delete the repository-level copies, then run **Migrate** on `main` and confirm
+   that "Apply migrations to prod" was not skipped. Checking before the deletion
+   is not enough: a missing or misnamed environment secret falls back to the
+   repository copy. If the step was skipped, correct the environment secrets, or
+   restore the repository copies until you can.
+   From then on, rotate these secrets only in the environment. A repository copy
+   would not be used by production, and would reopen the bypass above.
+   Staging also reads `SUPABASE_ACCESS_TOKEN`, so it needs its own environment
+   before it can be configured.
+4. Optional: add required reviewers. Every push to `main` then waits for
+   approval, with or without a new migration, and so do deploys that wait for CI.
+
 ## Current status
 
 **Pending operator setup**: The `RAILWAY_TOKEN` GitHub Actions secret has **not been set**.
@@ -157,10 +232,11 @@ Production deploys are **skipped (with notice in the Actions log)** on every `ma
 The Deploy workflow marks each GitHub Deployment as `inactive` (skipped) or `success`
 (deployed) so the pipeline health monitor does not raise false alerts.
 
-No code is being deployed to Railway until the one-time operator setup
-(§ One-time operator setup) is completed.
+Production is deployed by Railway's GitHub integration instead, on every push
+to `main`. Unless **Wait for CI** is on, it does not wait for CI or for
+database migrations (§ Database migrations).
 
-Follow the setup steps above to enable production deployments.
+Follow § One-time operator setup to switch to CI-driven deploys.
 
 ## Diagnosing a failed deploy
 

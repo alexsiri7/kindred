@@ -48,7 +48,9 @@ See [docs/setup.md](docs/setup.md) for client-specific setup (Claude Projects, C
 
 ## Deployment
 
-Both services deploy to Railway via CI: every merge to `main` that passes all CI checks triggers `.github/workflows/deploy.yml`, which runs `railway up` from the repo root. Deploying from the repo root means the Railway dashboard **Root Directory** setting is irrelevant — `lib/` is always reachable.
+Both services run on Railway. Today Railway's GitHub integration deploys every push to `main`, without waiting for CI or for database migrations unless **Wait for CI** is on (see [Current status](docs/runbook-railway.md#current-status)). Once `RAILWAY_TOKEN` is set, every merge to `main` that passes all CI checks is deployed by `.github/workflows/deploy.yml`, which runs `railway up` from the repo root. Deploying from the repo root means the Railway dashboard **Root Directory** setting is irrelevant — `lib/` is always reachable.
+
+Database migrations in `supabase/migrations/` are applied to production by the last job of the CI run on `main`, only after every other CI job has passed. See [Database migrations](docs/runbook-railway.md#database-migrations) for retries and manual runs.
 
 Before changing any `Dockerfile`, `railway.toml`, or the `lib/` layout, see [docs/runbook-railway.md](docs/runbook-railway.md) for the per-service Railway dashboard contract and CI-driven deploy setup steps.
 
@@ -68,7 +70,7 @@ To add or change a Python dependency, edit the `pyproject.toml` of the package t
 
 ## GitHub Actions secrets
 
-Three secrets must be added in the repo's **Settings → Secrets and variables → Actions**:
+Three secrets must be added in the repo's **Settings → Secrets and variables → Actions**. The two Supabase secrets belong in the `production` environment instead once you have [restricted the production credentials](docs/runbook-railway.md#restricting-the-production-credentials); after that, do not add them here again.
 
 | Secret | Workflow | Description |
 |---|---|---|
