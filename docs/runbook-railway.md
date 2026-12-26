@@ -210,15 +210,14 @@ can close that. In GitHub Settings → Environments → `production` (create it 
 is missing; `kindred / production` is Railway's and is not used here):
 
 1. Restrict deployment branches to `main`.
-2. Add `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD` as environment secrets.
-   Keep the values at hand until step 3 is confirmed; GitHub does not show them
-   again.
-3. Delete the repository-level copies, then run **Migrate** on `main` and confirm
+2. Add `SUPABASE_ACCESS_TOKEN` as an environment secret. Keep the value at hand
+   until step 3 is confirmed; GitHub does not show it again.
+3. Delete the repository-level copy, then run **Migrate** on `main` and confirm
    that "Apply migrations to prod" was not skipped. Checking before the deletion
    is not enough: a missing or misnamed environment secret falls back to the
-   repository copy. If the step was skipped, correct the environment secrets, or
-   restore the repository copies until you can.
-   From then on, rotate these secrets only in the environment. A repository copy
+   repository copy. If the step was skipped, correct the environment secret, or
+   restore the repository copy until you can.
+   From then on, rotate this secret only in the environment. A repository copy
    would not be used by production, and would reopen the bypass above.
    Staging also reads `SUPABASE_ACCESS_TOKEN`, so it needs its own environment
    before it can be configured.
