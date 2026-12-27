@@ -4,11 +4,15 @@ Two services deploy from this repo via Railway's GitHub integration.
 Both build at the repo-root build context so they can `COPY` the
 shared `lib/` package.
 
+The build and deploy settings below live on each Railway service, not in
+this repo: Railway stops reading `railway.toml` files on 2027-01-01. Leave
+**Config-as-code Path** empty on both services.
+
 ## Service: mcp
 
 - **Root Directory**: `/`
-- **Config-as-code Path**: `railway.toml` (default)
-- **Dockerfile**: `mcp/Dockerfile`
+- **Dockerfile path**: `mcp/Dockerfile`
+- **Healthcheck**: `/healthz`, 30-second timeout
 - **Required runtime vars** (set in Railway → Variables):
   - `SUPABASE_URL`
   - `SUPABASE_ANON_KEY`
@@ -25,8 +29,8 @@ shared `lib/` package.
 ## Service: web
 
 - **Root Directory**: `/`
-- **Config-as-code Path**: `web/railway.toml`
-- **Dockerfile**: `web/Dockerfile`
+- **Dockerfile path**: `web/Dockerfile`
+- **Healthcheck**: `/healthz`, 60-second timeout
 - **Required build args** (set in Railway → Variables → Build):
   - `VITE_SUPABASE_URL`
   - `VITE_SUPABASE_ANON_KEY`
@@ -44,17 +48,15 @@ also copies `web/frontend/...` and `web/backend/...`, and the MCP
 service copies `mcp/...` and `prompts/...` — all of which assume
 build context = repo root.
 
-Leaving the web service's **Config-as-code Path** blank causes
-Railway to pick up the root-level `railway.toml` (which is the
-MCP service config) and deploy `mcp/Dockerfile` to the web URL.
-Always set it explicitly to `web/railway.toml`.
+Neither Dockerfile is at the repo root, so Railway cannot find it by
+itself. Always set the **Dockerfile path** of each service explicitly.
 
 ## When changing service layout
 
 If you move, rename, or split a service directory, **also update**:
 
-1. The service's `dockerfilePath` in its `railway.toml`.
-2. The Railway dashboard `Config-as-code Path` if the toml file moved.
+1. The service's **Dockerfile path** in the Railway dashboard.
+2. The service's **Healthcheck** path there, if the endpoint moved.
 3. Any `COPY <path>` lines in the Dockerfile, and the allowlist in
    `.dockerignore`: a path missing there never reaches the build.
 4. Any service-specific `Root Directory` in the Railway dashboard.
@@ -75,7 +77,7 @@ CI builds both Dockerfiles at repo-root context (the `docker-build`
 job in `.github/workflows/ci.yml`), so build-context mismatches in
 the Dockerfiles themselves now fail at PR time. The same job fails if
 either image runs as root or does not answer `/healthz`. The Railway
-dashboard's `Root Directory` and `Config-as-code Path` are still
+dashboard's `Root Directory`, `Dockerfile path` and `Healthcheck` are still
 implicit and not exercised by CI — drift in those settings will
 still only fail at the next prod deploy.
 
@@ -102,8 +104,8 @@ is irrelevant — Railway always receives the full repo context including `lib/`
    is present, so do both steps together.
 
 3. **Railway dashboard → `web` service → Settings → Source**:
-   - Set **Config-as-code Path**: `web/railway.toml`
-     (so `railway up --service web` picks `web/Dockerfile`, not the root MCP config)
+   - Check that **Dockerfile path** is `web/Dockerfile`
+     (`railway up --service web` builds with the service's own settings)
 
 `VITE_*` build variables stay in Railway — no changes needed there.
 
@@ -253,7 +255,7 @@ gh api repos/<owner>/<repo>/deployments/<id>/statuses \
 
 A sub-minute `failure` status almost always means the Dockerfile
 couldn't `COPY` something it expected. Verify the service's
-**Root Directory** and **Config-as-code Path** match the table
+**Root Directory** and **Dockerfile path** match the table
 above before retrying.
 
 If the `mcp` build succeeds but its healthcheck fails, look in the service
