@@ -52,7 +52,7 @@ Both services run on Railway. Today Railway's GitHub integration deploys every p
 
 Database migrations in `supabase/migrations/` are applied to production by the last job of the CI run on `main`, only after every other CI job has passed. See [Database migrations](docs/runbook-railway.md#database-migrations) for retries and manual runs.
 
-Before changing any `Dockerfile`, `railway.toml`, or the `lib/` layout, see [docs/runbook-railway.md](docs/runbook-railway.md) for the per-service Railway dashboard contract and CI-driven deploy setup steps.
+Before changing any `Dockerfile`, a service's Railway settings, or the `lib/` layout, see [docs/runbook-railway.md](docs/runbook-railway.md) for the per-service Railway dashboard contract and CI-driven deploy setup steps.
 
 CI also runs a `docker-build` gate that builds both `mcp/Dockerfile` and `web/Dockerfile` at repo-root context on every PR, then checks that each image starts as a non-root user and answers `/healthz`, catching build-context mismatches and broken or root images before they reach prod.
 
