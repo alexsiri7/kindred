@@ -471,18 +471,22 @@ def register_routes(mcp_obj: FastMCP) -> None:
             body = {}
 
         try:
-            registration = build_client_registration(body)
+            client, client_secret = build_client_registration(body)
         except OAuthRuleError as exc:
             return _to_oauth_error_response(exc)
 
-        cleanup_and_store(registered_clients, registration.client_id, registration.record)
-        save_registered_client(registration.client_id, registration.record)
+        client_id = client["client_id"]
+        cleanup_and_store(registered_clients, client_id, client)
+        save_registered_client(client_id, client)
         logger.info(
             "MCP OAuth: registered client %s (%s)",
-            registration.client_id,
-            registration.record["client_name"],
+            client_id,
+            client["client_name"],
         )
-        return JSONResponse(registration.response_body(), status_code=201)
+        return JSONResponse(
+            {**client, "client_secret": client_secret},
+            status_code=201,
+        )
 
     # -----------------------------------------------------------------------
     # Authorization endpoint — redirects to web-app OAuth relay

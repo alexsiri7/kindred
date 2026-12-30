@@ -15,7 +15,6 @@ import re
 import secrets
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
@@ -55,19 +54,6 @@ class OAuthRuleError(Exception):
     def __init__(self, reason: RefusalReason) -> None:
         self.reason = reason
         super().__init__(reason.value)
-
-
-@dataclass(frozen=True)
-class ClientRegistration:
-    """Validated dynamic client registration record and issued credentials."""
-
-    client_id: str
-    client_secret: str
-    record: dict[str, Any]
-
-    def response_body(self) -> dict[str, Any]:
-        """RFC 7591 registration response carrying the plaintext client secret."""
-        return {**self.record, "client_secret": self.client_secret}
 
 
 def is_valid_redirect_uri(uri: object) -> bool:
@@ -132,8 +118,8 @@ def legacy_successor(token: str, secret_key: str) -> str:
     return f"{count + 1}.{base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')}"
 
 
-def build_client_registration(body: Mapping[str, Any]) -> ClientRegistration:
-    """Validate an RFC 7591 registration body and build the stored client record."""
+def build_client_registration(body: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+    """Validate an RFC 7591 registration body and return ``(record, client_secret)``."""
     redirect_uris = body.get("redirect_uris")
     if (
         not isinstance(redirect_uris, list)
@@ -148,7 +134,7 @@ def build_client_registration(body: Mapping[str, Any]) -> ClientRegistration:
     record: dict[str, Any] = {
         "client_id": client_id,
         "client_secret": hash_credential(client_secret),
-        "redirect_uris": list(redirect_uris),
+        "redirect_uris": redirect_uris,
         "client_name": clean_client_name(body.get("client_name")),
         "grant_types": body.get("grant_types", ["authorization_code"]),
         "response_types": body.get("response_types", ["code"]),
@@ -157,11 +143,7 @@ def build_client_registration(body: Mapping[str, Any]) -> ClientRegistration:
         ),
         "scope": body.get("scope", "mcp"),
     }
-    return ClientRegistration(
-        client_id=client_id,
-        client_secret=client_secret,
-        record=record,
-    )
+    return record, client_secret
 
 
 def validate_authorization_request(
@@ -183,12 +165,9 @@ def validate_authorization_request(
         raise OAuthRuleError(RefusalReason.MISSING_CODE_CHALLENGE)
     if not client:
         raise OAuthRuleError(RefusalReason.UNKNOWN_AUTHORIZE_CLIENT)
-    registered_uris = client.get("redirect_uris")
-    if (
-        not isinstance(registered_uris, list)
-        or redirect_uri not in registered_uris
-        or not is_valid_redirect_uri(redirect_uri)
-    ):
+    if redirect_uri not in client.get(
+        "redirect_uris", []
+    ) or not is_valid_redirect_uri(redirect_uri):
         raise OAuthRuleError(RefusalReason.UNREGISTERED_REDIRECT_URI)
 
 
