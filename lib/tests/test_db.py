@@ -19,6 +19,7 @@ from lib import settings as settings_module
 
 JWT_SECRET = "test-jwt-secret-needs-to-be-at-least-32-bytes-long"
 USER_ID = "11111111-2222-3333-4444-555555555555"
+TOKEN_ID = "aaaa1111-bbbb-2222-cccc-333333333333"
 
 
 @pytest.fixture
@@ -189,3 +190,69 @@ def test_update_my_settings_raises_when_there_is_no_user_row(
     _record_requests(monkeypatch, httpx.Response(200, json=None))
     with pytest.raises(RuntimeError):
         db.update_my_settings(USER_ID, "jwt", {"timezone": "UTC"})
+
+
+def test_insert_connector_token_writes_user_token_and_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inserted = {
+        "created_at": "2026-05-01T00:00:00Z",
+        "expires_at": "2026-07-30T00:00:00+00:00",
+    }
+    requests = _record_requests(monkeypatch, httpx.Response(201, json=[inserted]))
+    out = db.insert_connector_token(
+        USER_ID, "jwt", "raw-token", "2026-07-30T00:00:00+00:00"
+    )
+    assert out == inserted
+    [request] = requests
+    assert (request.method, request.url.path) == ("POST", "/rest/v1/connector_tokens")
+    assert request.headers["Authorization"] == "Bearer jwt"
+    assert json.loads(request.content) == {
+        "user_id": USER_ID,
+        "token": "raw-token",
+        "expires_at": "2026-07-30T00:00:00+00:00",
+    }
+
+
+def test_list_connector_tokens_filters_by_user_and_selects_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [{"id": TOKEN_ID, "created_at": "2026-05-01T00:00:00Z"}]
+    requests = _record_requests(monkeypatch, httpx.Response(200, json=rows))
+    out = db.list_connector_tokens(USER_ID, "jwt", "id,created_at")
+    assert out == rows
+    [request] = requests
+    assert (request.method, request.url.path) == ("GET", "/rest/v1/connector_tokens")
+    assert request.headers["Authorization"] == "Bearer jwt"
+    assert request.url.params["user_id"] == f"eq.{USER_ID}"
+    assert request.url.params["select"] == "id,created_at"
+    assert request.url.params["order"] == "created_at.desc"
+
+
+def test_revoke_connector_token_scopes_update_to_id_and_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    updated = {"id": TOKEN_ID, "revoked_at": "2026-05-04T12:00:00+00:00"}
+    requests = _record_requests(monkeypatch, httpx.Response(200, json=[updated]))
+    out = db.revoke_connector_token(
+        USER_ID, "jwt", TOKEN_ID, "2026-05-04T12:00:00+00:00"
+    )
+    assert out == updated
+    [request] = requests
+    assert (request.method, request.url.path) == ("PATCH", "/rest/v1/connector_tokens")
+    assert request.headers["Authorization"] == "Bearer jwt"
+    assert request.url.params["id"] == f"eq.{TOKEN_ID}"
+    assert request.url.params["user_id"] == f"eq.{USER_ID}"
+    assert json.loads(request.content) == {"revoked_at": "2026-05-04T12:00:00+00:00"}
+
+
+def test_revoke_connector_token_returns_none_when_no_row_matched(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _record_requests(monkeypatch, httpx.Response(200, json=[]))
+    assert (
+        db.revoke_connector_token(
+            USER_ID, "jwt", TOKEN_ID, "2026-05-04T12:00:00+00:00"
+        )
+        is None
+    )
