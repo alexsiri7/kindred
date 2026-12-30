@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import jwt
 import pytest
+from postgrest.exceptions import APIError
 
 from lib import db
 from lib import settings as settings_module
@@ -287,22 +288,24 @@ def test_revoke_connector_token_returns_none_when_no_row_matched(
 
 
 def test_delete_entry_only_targets_the_owners_entry(monkeypatch: pytest.MonkeyPatch) -> None:
-    requests: list[httpx.Request] = []
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json=[])
-
-    client = httpx.Client(transport=httpx.MockTransport(respond))
-    monkeypatch.setattr(db, "_http", lambda: client)
+    requests = _record_requests(monkeypatch, httpx.Response(200, json=[]))
 
     db.delete_entry(USER_ID, "jwt", "entry-1")
 
-    for request in requests:
-        assert request.method == "DELETE"
-        assert request.url.params["user_id"] == f"eq.{USER_ID}"
-    [entry_delete] = [r for r in requests if r.url.path == "/rest/v1/entries"]
-    assert entry_delete.url.params["id"] == "eq.entry-1"
+    [request] = requests
+    assert (request.method, request.url.path) == ("DELETE", "/rest/v1/entries")
+    assert request.url.params["user_id"] == f"eq.{USER_ID}"
+    assert request.url.params["id"] == "eq.entry-1"
+
+
+def test_failed_delete_entry_touches_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = _record_requests(monkeypatch, httpx.Response(500, json={"message": "boom"}))
+
+    with pytest.raises(APIError):
+        db.delete_entry(USER_ID, "jwt", "entry-1")
+
+    [request] = requests
+    assert (request.method, request.url.path) == ("DELETE", "/rest/v1/entries")
 
 
 PID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
