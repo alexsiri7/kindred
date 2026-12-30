@@ -164,15 +164,63 @@ def _record_requests(
     return requests
 
 
-def test_update_pattern_seen_increments_in_the_database(
+def test_log_occurrence_records_and_counts_in_one_rpc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reading the count here and writing it back would lose concurrent logs."""
-    requests = _record_requests(monkeypatch, httpx.Response(204))
-    db.update_pattern_seen(USER_ID, "jwt", "pattern-1")
+    """Pattern creation/lookup, occurrence insert, and count bump share one transaction."""
+    occ_id = "ffffffff-1111-2222-3333-444444444444"
+    entry_id = "55555555-6666-7777-8888-999999999999"
+    requests = _record_requests(monkeypatch, httpx.Response(200, json=occ_id))
+
+    out = db.log_occurrence(
+        USER_ID,
+        "jwt",
+        "Sunday dread",
+        entry_id,
+        "2026-05-01",
+        "this week will be brutal",
+        "dread",
+        "doomscrolling",
+        "tight chest",
+        intensity=4,
+        trigger="Sunday evening",
+        notes="before bed",
+    )
+
+    assert out == occ_id
     [request] = requests
-    assert (request.method, request.url.path) == ("POST", "/rest/v1/rpc/record_pattern_seen")
-    assert json.loads(request.content) == {"p_pattern_id": "pattern-1"}
+    assert (request.method, request.url.path) == ("POST", "/rest/v1/rpc/log_occurrence")
+    assert request.headers["Authorization"] == "Bearer jwt"
+    assert json.loads(request.content) == {
+        "p_pattern_name": "Sunday dread",
+        "p_entry_id": entry_id,
+        "p_date": "2026-05-01",
+        "p_thoughts": "this week will be brutal",
+        "p_emotions": "dread",
+        "p_behaviors": "doomscrolling",
+        "p_sensations": "tight chest",
+        "p_intensity": 4,
+        "p_trigger": "Sunday evening",
+        "p_notes": "before bed",
+    }
+
+
+def test_log_occurrence_raises_when_rpc_returns_no_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _record_requests(monkeypatch, httpx.Response(200, json=None))
+    with pytest.raises(RuntimeError):
+        db.log_occurrence(
+            USER_ID,
+            "jwt",
+            "Sunday dread",
+            "55555555-6666-7777-8888-999999999999",
+            "2026-05-01",
+            "t",
+            "e",
+            "b",
+            "s",
+        )
 
 
 def test_update_my_settings_sends_only_the_supplied_setting(

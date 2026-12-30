@@ -52,29 +52,13 @@ def log_occurrence(
     entry = db.get_entry_by_id(user_id, jwt_token, entry_id)
     if entry is None:
         raise NotFoundError(f"entry not found: {entry_id}")
-    occurrence_date = str(entry["date"])
 
-    pattern = db.find_pattern_by_name(user_id, jwt_token, pattern_name)
-    if pattern is None:
-        # Auto-create using the occurrence's quadrants as the initial typical shape.
-        pattern_id = db.insert_pattern(
-            user_id,
-            jwt_token,
-            pattern_name,
-            thoughts,
-            emotions,
-            behaviors,
-            sensations,
-        )
-    else:
-        pattern_id = str(pattern["id"])
-
-    occurrence_id = db.insert_occurrence(
+    return db.log_occurrence(
         user_id,
         jwt_token,
-        pattern_id,
+        pattern_name,
         entry_id,
-        occurrence_date,
+        str(entry["date"]),
         thoughts,
         emotions,
         behaviors,
@@ -83,8 +67,6 @@ def log_occurrence(
         trigger,
         notes,
     )
-    db.update_pattern_seen(user_id, jwt_token, pattern_id)
-    return occurrence_id
 
 
 def list_occurrences(
