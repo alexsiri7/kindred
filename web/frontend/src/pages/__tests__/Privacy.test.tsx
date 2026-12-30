@@ -21,6 +21,19 @@ describe('Privacy', () => {
     expect(screen.getByText(/ico\.org\.uk/i)).toBeInTheDocument()
   })
 
+  it('discloses that Requesty and OpenAI receive summaries and search queries', () => {
+    const { container } = render(
+      <MemoryRouter>
+        <Privacy />
+      </MemoryRouter>,
+    )
+    const disclosure = screen.getByText('Requesty and OpenAI').closest('p')
+    expect(disclosure).toHaveTextContent(/summary/i)
+    expect(disclosure).toHaveTextContent(/search query/i)
+    expect(disclosure).toHaveTextContent(/embedding/i)
+    expect(container).not.toHaveTextContent(/if we add embeddings/i)
+  })
+
   it('renders the nav-brand wordmark in the page header', () => {
     const { container } = render(
       <MemoryRouter>
