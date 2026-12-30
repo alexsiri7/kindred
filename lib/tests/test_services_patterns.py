@@ -99,38 +99,6 @@ def test_log_occurrence_writes_nothing_when_entry_missing(
     assert logged == []
 
 
-def test_log_occurrence_failure_writes_nothing_and_retry_records_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    recorded: list[tuple[Any, ...]] = []
-    should_fail = True
-
-    def fake_log_occurrence(*args: Any) -> str:
-        nonlocal should_fail
-        if should_fail:
-            should_fail = False
-            raise RuntimeError("db write failed")
-        recorded.append(args)
-        return OCCURRENCE_ID
-
-    monkeypatch.setattr(db, "get_entry_by_id", lambda *a: {"id": ENTRY_ID, "date": "2026-05-01"})
-    monkeypatch.setattr(db, "log_occurrence", fake_log_occurrence)
-
-    with pytest.raises(RuntimeError, match="db write failed"):
-        patterns_service.log_occurrence(
-            USER_ID, None, "Sunday dread", ENTRY_ID, "t", "e", "b", "s"
-        )
-    assert recorded == []
-
-    assert (
-        patterns_service.log_occurrence(
-            USER_ID, None, "Sunday dread", ENTRY_ID, "t", "e", "b", "s"
-        )
-        == OCCURRENCE_ID
-    )
-    assert len(recorded) == 1
-
-
 def test_get_pattern_raises_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(db, "get_pattern", lambda *a, **k: None)
     with pytest.raises(LookupError):

@@ -4,7 +4,7 @@
 -- Previously these were separate requests, so a failed occurrence insert left
 -- an empty pattern behind, and a failed count update left the occurrence saved
 -- with too low a count so a retry duplicated it. Security invoker, so the row
--- policies on entries, patterns, and pattern_occurrences still apply.
+-- policies on patterns and pattern_occurrences still apply.
 create function log_occurrence(
     p_pattern_name text,
     p_entry_id     uuid,
@@ -27,12 +27,6 @@ declare
     v_pattern_id    uuid;
     v_occurrence_id uuid;
 begin
-    if not exists (
-        select 1 from entries where id = p_entry_id and user_id = auth.uid()
-    ) then
-        raise exception 'entry not found: %', p_entry_id using errcode = 'P0002';
-    end if;
-
     insert into patterns (
         user_id,
         name,
