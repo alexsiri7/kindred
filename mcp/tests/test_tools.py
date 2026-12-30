@@ -28,36 +28,31 @@ def _set_user() -> Any:
 # ---------------------------------------------------------------------------
 # entries
 # ---------------------------------------------------------------------------
-async def test_save_entry_inserts_then_embeds(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_save_entry_embeds_then_inserts(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
-
-    def fake_insert_entry(user_id: str, jwt_token: str | None, *args: Any, **kw: Any) -> str:
-        assert user_id == USER_ID
-        assert jwt_token is None
-        calls.append("insert_entry")
-        return ENTRY_ID
 
     def fake_embed(text: str) -> list[float]:
         assert text == "today was hard"
         calls.append("embed")
         return [0.1, 0.2, 0.3]
 
-    def fake_insert_embedding(
+    def fake_insert_entry(
         user_id: str,
         jwt_token: str | None,
-        entry_id: str,
-        vector: list[float],
-        content: str,
-    ) -> None:
+        date: str,
+        summary: str,
+        mood: str | None,
+        transcript: list[dict[str, str]] | None,
+        embedding: list[float],
+    ) -> str:
         assert user_id == USER_ID
-        assert entry_id == ENTRY_ID
-        assert vector == [0.1, 0.2, 0.3]
-        assert content == "today was hard"
-        calls.append("insert_embedding")
+        assert jwt_token is None
+        assert embedding == [0.1, 0.2, 0.3]
+        calls.append("insert_entry")
+        return ENTRY_ID
 
-    monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
     monkeypatch.setattr(embeddings, "embed", fake_embed)
-    monkeypatch.setattr(db, "insert_embedding", fake_insert_embedding)
+    monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
     monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: True)
 
     result = await entry_tools.save_entry(
@@ -67,14 +62,13 @@ async def test_save_entry_inserts_then_embeds(monkeypatch: pytest.MonkeyPatch) -
         [{"role": "user", "content": "today was hard"}],
     )
     assert result == ENTRY_ID
-    assert calls == ["insert_entry", "embed", "insert_embedding"]
+    assert calls == ["embed", "insert_entry"]
 
 
 async def test_save_entry_without_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
     """The MCP tool's transcript parameter must be optional (SEC-005)."""
     monkeypatch.setattr(db, "insert_entry", lambda *a, **k: ENTRY_ID)
     monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
-    monkeypatch.setattr(db, "insert_embedding", lambda *a, **k: None)
 
     result = await entry_tools.save_entry("2026-05-01", "today was hard", "heavy")
     assert result == ENTRY_ID

@@ -14,42 +14,80 @@ USER_ID = "00000000-1111-2222-3333-444444444444"
 ENTRY_ID = "55555555-6666-7777-8888-999999999999"
 
 
-def test_save_entry_inserts_then_embeds(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_save_entry_embeds_then_inserts(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []
-
-    def fake_insert_entry(
-        user_id: str, jwt_token: str | None, *args: Any, **kw: Any
-    ) -> str:
-        assert user_id == USER_ID
-        assert jwt_token is None
-        calls.append("insert_entry")
-        return ENTRY_ID
 
     def fake_embed(text: str) -> list[float]:
         assert text == "today was hard"
         calls.append("embed")
         return [0.1, 0.2, 0.3]
 
-    def fake_insert_embedding(
+    def fake_insert_entry(
         user_id: str,
         jwt_token: str | None,
-        entry_id: str,
-        vector: list[float],
-        content: str,
-    ) -> None:
+        date: str,
+        summary: str,
+        mood: str | None,
+        transcript: list[dict[str, str]] | None,
+        embedding: list[float],
+    ) -> str:
         assert user_id == USER_ID
-        assert entry_id == ENTRY_ID
-        assert vector == [0.1, 0.2, 0.3]
-        assert content == "today was hard"
-        calls.append("insert_embedding")
+        assert jwt_token is None
+        assert date == "2026-05-01"
+        assert summary == "today was hard"
+        assert mood == "heavy"
+        assert transcript is None
+        assert embedding == [0.1, 0.2, 0.3]
+        calls.append("insert_entry")
+        return ENTRY_ID
 
-    monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
     monkeypatch.setattr(embeddings, "embed", fake_embed)
-    monkeypatch.setattr(db, "insert_embedding", fake_insert_embedding)
+    monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
 
-    result = entries_service.save_entry(USER_ID, None, "2026-05-01", "today was hard")
+    result = entries_service.save_entry(
+        USER_ID, None, "2026-05-01", "today was hard", mood="heavy"
+    )
     assert result == ENTRY_ID
-    assert calls == ["insert_entry", "embed", "insert_embedding"]
+    assert calls == ["embed", "insert_entry"]
+
+
+@pytest.mark.parametrize("failing", ["embed", "insert_entry"])
+def test_save_entry_failure_leaves_no_entry_and_retry_saves_once(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    saved: list[list[float]] = []
+    failures = [failing]
+
+    def fail_once(step: str) -> None:
+        if step in failures:
+            failures.remove(step)
+            raise RuntimeError(step)
+
+    def fake_embed(text: str) -> list[float]:
+        fail_once("embed")
+        return [0.1]
+
+    def fake_insert_entry(*args: Any) -> str:
+        fail_once("insert_entry")
+        saved.append(args[-1])
+        return ENTRY_ID
+
+    monkeypatch.setattr(embeddings, "embed", fake_embed)
+    monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
+
+    with pytest.raises(RuntimeError, match=failing):
+        entries_service.save_entry(USER_ID, None, "2026-05-01", "today was hard")
+    assert saved == []
+    assert entries_service.save_entry(USER_ID, None, "2026-05-01", "today was hard") == ENTRY_ID
+    assert saved == [[0.1]]
+
+
+def test_save_entry_rejects_blank_summary_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(db, "insert_entry", lambda *a: pytest.fail("wrote"))
+    with pytest.raises(InvalidInputError, match="cannot embed empty text"):
+        entries_service.save_entry(USER_ID, None, "2026-05-01", "   ")
 
 
 def test_search_rejects_empty_query() -> None:
@@ -248,12 +286,12 @@ def test_save_entry_drops_transcript_when_disabled(monkeypatch: pytest.MonkeyPat
         summary: str,
         mood: str | None,
         transcript: list[dict[str, str]] | None,
+        embedding: list[float],
     ) -> str:
         captured["transcript"] = transcript
         return ENTRY_ID
 
     monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
-    monkeypatch.setattr(db, "insert_embedding", lambda *a, **k: None)
     monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
     monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: False)
 
@@ -274,12 +312,12 @@ def test_save_entry_keeps_transcript_when_enabled(monkeypatch: pytest.MonkeyPatc
         summary: str,
         mood: str | None,
         t: list[dict[str, str]] | None,
+        embedding: list[float],
     ) -> str:
         captured["transcript"] = t
         return ENTRY_ID
 
     monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
-    monkeypatch.setattr(db, "insert_embedding", lambda *a, **k: None)
     monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
     monkeypatch.setattr(db, "transcript_enabled", lambda *a, **k: True)
 
@@ -292,7 +330,6 @@ def test_save_entry_does_not_check_setting_when_no_transcript_given(
 ) -> None:
     checked = []
     monkeypatch.setattr(db, "insert_entry", lambda *a, **k: ENTRY_ID)
-    monkeypatch.setattr(db, "insert_embedding", lambda *a, **k: None)
     monkeypatch.setattr(embeddings, "embed", lambda text: [0.1])
     monkeypatch.setattr(
         db, "transcript_enabled", lambda *a, **k: checked.append(1) or True

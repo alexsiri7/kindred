@@ -104,21 +104,26 @@ def insert_entry(
     jwt_token: str | None,
     date: str,
     summary: str,
-    mood: str | None = None,
-    transcript: list[dict[str, str]] | None = None,
+    mood: str | None,
+    transcript: list[dict[str, str]] | None,
+    embedding: list[float],
 ) -> str:
+    """Store an entry and its embedding together, or neither."""
     payload = {
-        "user_id": user_id,
-        "date": date,
-        "summary": summary,
-        "mood": mood,
-        "transcript": transcript,
+        "p_date": date,
+        "p_summary": summary,
+        "p_mood": mood,
+        "p_transcript": transcript,
+        "p_embedding": embedding,
     }
-    res = _table(user_id, jwt_token, "entries").insert(payload).execute()
-    rows = res.data or []
-    if not rows:
+    res = (
+        user_client(user_id, jwt_token)
+        .rpc("save_entry", cast(dict[str, str], payload))
+        .execute()
+    )
+    if not res.data:
         raise RuntimeError("insert_entry returned no row")
-    return str(rows[0]["id"])
+    return str(res.data)
 
 
 def get_entry_by_id(
@@ -203,23 +208,6 @@ def delete_entry(user_id: str, jwt_token: str | None, entry_id: str) -> None:
 # ---------------------------------------------------------------------------
 # embeddings + semantic search
 # ---------------------------------------------------------------------------
-def insert_embedding(
-    user_id: str,
-    jwt_token: str | None,
-    entry_id: str,
-    embedding: list[float],
-    content: str,
-) -> None:
-    _table(user_id, jwt_token, "entry_embeddings").insert(
-        {
-            "entry_id": entry_id,
-            "user_id": user_id,
-            "embedding": embedding,
-            "content": content,
-        }
-    ).execute()
-
-
 def update_embedding(
     user_id: str,
     jwt_token: str | None,
@@ -586,7 +574,6 @@ __all__ = [
     "get_entry_by_id",
     "get_pattern",
     "insert_connector_token",
-    "insert_embedding",
     "insert_entry",
     "insert_occurrence",
     "insert_pattern",

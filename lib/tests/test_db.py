@@ -192,6 +192,33 @@ def test_update_my_settings_raises_when_there_is_no_user_row(
         db.update_my_settings(USER_ID, "jwt", {"timezone": "UTC"})
 
 
+def test_insert_entry_saves_entry_and_embedding_via_rpc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry_id = "55555555-6666-7777-8888-999999999999"
+    transcript = [{"role": "user", "content": "hi"}]
+    requests = _record_requests(monkeypatch, httpx.Response(200, json=entry_id))
+    out = db.insert_entry(
+        USER_ID,
+        "jwt",
+        "2026-05-01",
+        "today was hard",
+        "heavy",
+        transcript,
+        [0.1, 0.2],
+    )
+    assert out == entry_id
+    [request] = requests
+    assert (request.method, request.url.path) == ("POST", "/rest/v1/rpc/save_entry")
+    assert json.loads(request.content) == {
+        "p_date": "2026-05-01",
+        "p_summary": "today was hard",
+        "p_mood": "heavy",
+        "p_transcript": transcript,
+        "p_embedding": [0.1, 0.2],
+    }
+
+
 def test_insert_connector_token_writes_user_token_and_expiry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
