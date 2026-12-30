@@ -214,41 +214,31 @@ def test_load_registered_clients_returns_dict(mock_client) -> None:
     assert result["c-loaded"]["client_id"] == "c-loaded"
 
 
-@patch("services.oauth_store.load_refresh_tokens")
-@patch("services.oauth_store.load_registered_clients")
-def test_startup_hydrates_state(mock_load_clients, mock_load_tokens) -> None:
-    """Verify that hydration logic populates oauth_state dicts."""
+def test_startup_hydrates_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """build_app() loads persisted tokens and clients, the oldest client first."""
+    import main
+
     now = datetime.now(UTC)
-    mock_load_tokens.return_value = {
-        "rt-persisted": {
-            "user_id": "u2",
-            "email": None,
-            "client_id": "c2",
-            "scope": "mcp",
-            "expires_at": now + timedelta(days=29),
-            "access_token_issued_at": now,
-        }
+    token = {
+        "user_id": "u2",
+        "email": None,
+        "client_id": "c2",
+        "scope": "mcp",
+        "expires_at": now + timedelta(days=29),
+        "access_token_issued_at": now,
     }
-    mock_load_clients.return_value = {
-        "c-persisted": {
-            "client_id": "c-persisted",
-            "client_secret": "secret",
-            "redirect_uris": [],
-            "client_name": "",
-            "grant_types": ["authorization_code"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "client_secret_post",
-            "scope": "mcp",
-        }
+    clients = {
+        "newer": {"client_id": "newer", "created_at": now},
+        "older": {"client_id": "older", "created_at": now - timedelta(days=1)},
     }
+    monkeypatch.setattr(main, "load_refresh_tokens", lambda: {"rt-persisted": token})
+    monkeypatch.setattr(main, "load_registered_clients", lambda: clients)
 
-    # Simulate what build_app() does
-    oauth_state.refresh_tokens.update(mock_load_tokens.return_value)
-    oauth_state.registered_clients.update(mock_load_clients.return_value)
+    main.build_app()
 
-    assert "rt-persisted" in oauth_state.refresh_tokens
     assert oauth_state.refresh_tokens["rt-persisted"]["user_id"] == "u2"
-    assert "c-persisted" in oauth_state.registered_clients
+    # Eviction takes the oldest first, so it must sit at the front.
+    assert list(oauth_state.registered_clients) == ["older", "newer"]
 
 
 @patch("services.oauth_store._client")
