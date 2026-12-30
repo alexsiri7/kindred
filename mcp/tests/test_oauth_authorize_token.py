@@ -21,11 +21,7 @@ import settings as settings_module
 from auth import resolve_user_id_from_jwt
 from main import app, build_app
 from oauth_state import hash_credential
-from services.oauth_store import (
-    StoreUnavailableError,
-    load_refresh_tokens,
-    load_registered_clients,
-)
+from services.oauth_store import StoreUnavailableError, load_registered_clients
 
 SECRET = "test-secret-do-not-use-in-prod-needs-32-bytes-minimum"
 SUPABASE_URL = "https://supabase.test"
@@ -714,7 +710,12 @@ LEGACY_1 = "1.62Ab85D3KjBn_HFReVWXN4raNEHgnVHrVinIWVer6Rs"
 LEGACY_2 = "2.myvxX4mh4jGdgwtfgV-M8S-Qj04muF8gcddPr1kfB7w"
 
 
-def _reload_from_db(stored_refresh: str, stored_secret: str, family_id: str | None = None) -> None:
+def _reload_from_db(
+    stored_refresh: str,
+    stored_secret: str,
+    family_id: str | None = None,
+    issued_at: datetime | None = None,
+) -> None:
     """Hydrate state from DB rows, as a server restart does."""
     token_row = {
         "token": stored_refresh,
@@ -724,18 +725,25 @@ def _reload_from_db(stored_refresh: str, stored_secret: str, family_id: str | No
         "client_id": CONF_CLIENT_ID,
         "scope": "mcp",
         "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "access_token_issued_at": issued_at.isoformat() if issued_at else None,
     }
     client_row = {
         "client_id": CONF_CLIENT_ID,
         "client_secret": stored_secret,
         "redirect_uris": ["https://app/cb"],
         "token_endpoint_auth_method": "client_secret_post",
+        "created_at": datetime.now(UTC).isoformat(),
     }
+
+    def rpc(name: str, _params: dict[str, object]) -> MagicMock:
+        rows = [token_row] if name == "load_oauth_refresh_tokens" else [client_row]
+        call = MagicMock()
+        call.execute.return_value = MagicMock(data=rows)
+        return call
+
     with patch("services.oauth_store._client") as db:
-        db().rpc().execute.return_value = MagicMock(data=[token_row])
-        oauth_state.refresh_tokens.update(load_refresh_tokens())
-        db().rpc().execute.return_value = MagicMock(data=[client_row])
-        oauth_state.registered_clients.update(load_registered_clients())
+        db().rpc.side_effect = rpc
+        build_app()
 
 
 async def _refresh(client: httpx.AsyncClient, token: str, secret: str) -> httpx.Response:
@@ -768,42 +776,17 @@ async def test_stored_values_are_not_credentials(client: httpx.AsyncClient) -> N
     assert (await _refresh(client, RAW_REFRESH, CONF_SECRET)).status_code == 200
 
 
-async def test_hydrated_session_with_expired_access_token_gets_new_jwt() -> None:
+async def test_hydrated_session_with_expired_access_token_gets_new_jwt(
+    client: httpx.AsyncClient,
+) -> None:
     now = datetime.now(UTC)
-    token_row = {
-        "token": hash_credential(RAW_REFRESH),
-        "family_id": None,
-        "user_id": USER_ID,
-        "email": None,
-        "client_id": CONF_CLIENT_ID,
-        "scope": "mcp",
-        "expires_at": (now + timedelta(days=1)).isoformat(),
-        "access_token_issued_at": (
-            now - timedelta(seconds=oauth.JWT_EXPIRY_SECONDS + 3600)
-        ).isoformat(),
-    }
-    client_row = {
-        "client_id": CONF_CLIENT_ID,
-        "client_secret": hash_credential(CONF_SECRET),
-        "redirect_uris": ["https://app/cb"],
-        "token_endpoint_auth_method": "client_secret_post",
-        "created_at": now.isoformat(),
-    }
+    _reload_from_db(
+        hash_credential(RAW_REFRESH),
+        hash_credential(CONF_SECRET),
+        issued_at=now - timedelta(seconds=oauth.JWT_EXPIRY_SECONDS + 3600),
+    )
 
-    def rpc(name: str, _params: dict[str, object]) -> MagicMock:
-        rows = [token_row] if name == "load_oauth_refresh_tokens" else [client_row]
-        call = MagicMock()
-        call.execute.return_value = MagicMock(data=rows)
-        return call
-
-    with patch("services.oauth_store._client") as db:
-        db().rpc.side_effect = rpc
-        hydrated_app = build_app()
-
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=hydrated_app), base_url="http://test"
-    ) as c:
-        res = await _refresh(c, RAW_REFRESH, CONF_SECRET)
+    res = await _refresh(client, RAW_REFRESH, CONF_SECRET)
 
     assert res.status_code == 200
     body = res.json()
