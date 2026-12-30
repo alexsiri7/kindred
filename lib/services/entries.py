@@ -36,10 +36,8 @@ def save_entry(
     """
     if transcript is not None and not db.transcript_enabled(user_id, jwt_token):
         transcript = None
-    entry_id = db.insert_entry(user_id, jwt_token, date, summary, mood, transcript)
     vector = embeddings.embed(summary)
-    db.insert_embedding(user_id, jwt_token, entry_id, vector, summary)
-    return entry_id
+    return db.insert_entry(user_id, jwt_token, date, summary, mood, transcript, vector)
 
 
 def get_entry_by_date_or_id(
@@ -107,10 +105,9 @@ def update_entry(
 ) -> dict[str, Any]:
     """Partially update an existing entry, re-embedding if summary changes.
 
-    Note: entry row and embedding are updated in two separate DB calls (no
-    cross-table transaction available via PostgREST). The embedding is
-    pre-computed before any DB write so that a failed embedding API call
-    leaves the DB unchanged.
+    Note: entry row and embedding are updated in two separate DB calls. The
+    embedding is pre-computed before any DB write so that a failed embedding
+    API call leaves the DB unchanged.
     """
     if (date is None) == (entry_id is None):
         raise InvalidInputError("provide exactly one of `date` or `entry_id`")
