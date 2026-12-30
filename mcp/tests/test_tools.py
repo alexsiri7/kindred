@@ -160,44 +160,20 @@ async def test_update_entry_maps_arguments(
 # ---------------------------------------------------------------------------
 # patterns
 # ---------------------------------------------------------------------------
-async def test_log_occurrence_creates_pattern_when_missing(
+async def test_log_occurrence_records_via_db_with_entry_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    inserted: dict[str, Any] = {}
-
-    def fake_find(user_id: str, jwt_token: str | None, name: str) -> dict[str, Any] | None:
-        return None
-
-    def fake_insert_pattern(
-        user_id: str,
-        jwt_token: str | None,
-        name: str,
-        t: str,
-        e: str,
-        b: str,
-        s: str,
-        *a: Any,
-        **kw: Any,
-    ) -> str:
-        inserted["name"] = name
-        inserted["typical"] = (t, e, b, s)
-        return PATTERN_ID
+    calls: list[tuple[Any, ...]] = []
 
     def fake_get_entry(user_id: str, jwt_token: str | None, entry_id: str) -> dict[str, Any]:
         return {"id": entry_id, "date": "2026-05-01"}
 
-    def fake_insert_occ(*args: Any, **kw: Any) -> str:
+    def fake_log_occurrence(*args: Any) -> str:
+        calls.append(args)
         return OCCURRENCE_ID
 
-    def fake_update(user_id: str, jwt_token: str | None, *args: Any, **kw: Any) -> None:
-        assert user_id == USER_ID
-        inserted["seen"] = True
-
-    monkeypatch.setattr(db, "find_pattern_by_name", fake_find)
-    monkeypatch.setattr(db, "insert_pattern", fake_insert_pattern)
     monkeypatch.setattr(db, "get_entry_by_id", fake_get_entry)
-    monkeypatch.setattr(db, "insert_occurrence", fake_insert_occ)
-    monkeypatch.setattr(db, "update_pattern_seen", fake_update)
+    monkeypatch.setattr(db, "log_occurrence", fake_log_occurrence)
 
     occ = await pattern_tools.log_occurrence(
         pattern_name="Sunday dread",
@@ -208,14 +184,22 @@ async def test_log_occurrence_creates_pattern_when_missing(
         sensations="tight chest",
     )
     assert occ == OCCURRENCE_ID
-    assert inserted["name"] == "Sunday dread"
-    assert inserted["typical"] == (
-        "this week will be brutal",
-        "dread",
-        "doomscrolling",
-        "tight chest",
-    )
-    assert inserted["seen"] is True
+    assert calls == [
+        (
+            USER_ID,
+            None,
+            "Sunday dread",
+            ENTRY_ID,
+            "2026-05-01",
+            "this week will be brutal",
+            "dread",
+            "doomscrolling",
+            "tight chest",
+            None,
+            None,
+            None,
+        )
+    ]
 
 
 async def test_log_occurrence_rejects_out_of_range_intensity() -> None:

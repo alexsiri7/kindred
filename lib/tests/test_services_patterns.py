@@ -16,7 +16,11 @@ PATTERN_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 OCCURRENCE_ID = "ffffffff-1111-2222-3333-444444444444"
 
 
-def test_log_occurrence_rejects_out_of_range_intensity() -> None:
+def test_log_occurrence_rejects_out_of_range_intensity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(db, "get_entry_by_id", lambda *a: pytest.fail("read entry"))
+    monkeypatch.setattr(db, "log_occurrence", lambda *a: pytest.fail("wrote occurrence"))
     with pytest.raises(ValueError):
         patterns_service.log_occurrence(
             USER_ID,
@@ -31,50 +35,22 @@ def test_log_occurrence_rejects_out_of_range_intensity() -> None:
         )
 
 
-def test_log_occurrence_creates_pattern_when_missing(
+def test_log_occurrence_records_via_atomic_db_call_using_entry_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    inserted: dict[str, Any] = {}
-
-    def fake_find(
-        user_id: str, jwt_token: str | None, name: str
-    ) -> dict[str, Any] | None:
-        return None
-
-    def fake_insert_pattern(
-        user_id: str,
-        jwt_token: str | None,
-        name: str,
-        t: str,
-        e: str,
-        b: str,
-        s: str,
-        *a: Any,
-        **kw: Any,
-    ) -> str:
-        inserted["name"] = name
-        inserted["typical"] = (t, e, b, s)
-        return PATTERN_ID
+    calls: list[tuple[Any, ...]] = []
 
     def fake_get_entry(
         user_id: str, jwt_token: str | None, entry_id: str
     ) -> dict[str, Any]:
         return {"id": entry_id, "date": "2026-05-01"}
 
-    def fake_insert_occ(*args: Any, **kw: Any) -> str:
+    def fake_log_occurrence(*args: Any) -> str:
+        calls.append(args)
         return OCCURRENCE_ID
 
-    def fake_update(
-        user_id: str, jwt_token: str | None, *args: Any, **kw: Any
-    ) -> None:
-        assert user_id == USER_ID
-        inserted["seen"] = True
-
-    monkeypatch.setattr(db, "find_pattern_by_name", fake_find)
-    monkeypatch.setattr(db, "insert_pattern", fake_insert_pattern)
     monkeypatch.setattr(db, "get_entry_by_id", fake_get_entry)
-    monkeypatch.setattr(db, "insert_occurrence", fake_insert_occ)
-    monkeypatch.setattr(db, "update_pattern_seen", fake_update)
+    monkeypatch.setattr(db, "log_occurrence", fake_log_occurrence)
 
     occ = patterns_service.log_occurrence(
         USER_ID,
@@ -85,36 +61,74 @@ def test_log_occurrence_creates_pattern_when_missing(
         "dread",
         "doomscrolling",
         "tight chest",
+        intensity=3,
+        trigger="Sunday evening",
+        notes="before sleep",
     )
     assert occ == OCCURRENCE_ID
-    assert inserted["name"] == "Sunday dread"
-    assert inserted["typical"] == (
-        "this week will be brutal",
-        "dread",
-        "doomscrolling",
-        "tight chest",
-    )
-    assert inserted["seen"] is True
+    assert calls == [
+        (
+            USER_ID,
+            None,
+            "Sunday dread",
+            ENTRY_ID,
+            "2026-05-01",
+            "this week will be brutal",
+            "dread",
+            "doomscrolling",
+            "tight chest",
+            3,
+            "Sunday evening",
+            "before sleep",
+        )
+    ]
 
 
-def test_log_occurrence_creates_no_pattern_when_entry_missing(
+def test_log_occurrence_writes_nothing_when_entry_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    inserted: list[Any] = []
+    logged: list[Any] = []
 
-    def fake_insert_pattern(*args: Any) -> str:
-        inserted.append(args)
-        return PATTERN_ID
-
-    monkeypatch.setattr(db, "find_pattern_by_name", lambda *a: None)
-    monkeypatch.setattr(db, "insert_pattern", fake_insert_pattern)
     monkeypatch.setattr(db, "get_entry_by_id", lambda *a: None)
+    monkeypatch.setattr(db, "log_occurrence", lambda *a: logged.append(a))
 
     with pytest.raises(NotFoundError):
         patterns_service.log_occurrence(
             USER_ID, None, "Sunday dread", ENTRY_ID, "t", "e", "b", "s"
         )
-    assert inserted == []
+    assert logged == []
+
+
+def test_log_occurrence_failure_writes_nothing_and_retry_records_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded: list[tuple[Any, ...]] = []
+    should_fail = True
+
+    def fake_log_occurrence(*args: Any) -> str:
+        nonlocal should_fail
+        if should_fail:
+            should_fail = False
+            raise RuntimeError("db write failed")
+        recorded.append(args)
+        return OCCURRENCE_ID
+
+    monkeypatch.setattr(db, "get_entry_by_id", lambda *a: {"id": ENTRY_ID, "date": "2026-05-01"})
+    monkeypatch.setattr(db, "log_occurrence", fake_log_occurrence)
+
+    with pytest.raises(RuntimeError, match="db write failed"):
+        patterns_service.log_occurrence(
+            USER_ID, None, "Sunday dread", ENTRY_ID, "t", "e", "b", "s"
+        )
+    assert recorded == []
+
+    assert (
+        patterns_service.log_occurrence(
+            USER_ID, None, "Sunday dread", ENTRY_ID, "t", "e", "b", "s"
+        )
+        == OCCURRENCE_ID
+    )
+    assert len(recorded) == 1
 
 
 def test_get_pattern_raises_when_missing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -143,31 +157,3 @@ def test_get_pattern_with_occurrences_raises_when_pattern_missing(
     monkeypatch.setattr(db, "get_pattern", lambda *a, **k: None)
     with pytest.raises(LookupError):
         patterns_service.get_pattern_with_occurrences(USER_ID, None, PATTERN_ID)
-
-
-def test_log_occurrence_reuses_pattern_and_uses_entry_date(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    patterns: list[tuple[Any, ...]] = []
-    occurrences: list[tuple[Any, ...]] = []
-    seen: list[tuple[Any, ...]] = []
-
-    def fake_insert_occurrence(*args: Any) -> str:
-        occurrences.append(args)
-        return OCCURRENCE_ID
-
-    monkeypatch.setattr(db, "find_pattern_by_name", lambda *a: {"id": PATTERN_ID})
-    monkeypatch.setattr(db, "get_entry_by_id", lambda *a: {"date": "2026-05-01"})
-    monkeypatch.setattr(db, "insert_pattern", lambda *a: patterns.append(a))
-    monkeypatch.setattr(db, "insert_occurrence", fake_insert_occurrence)
-    monkeypatch.setattr(db, "update_pattern_seen", lambda *a: seen.append(a))
-
-    result = patterns_service.log_occurrence(
-        USER_ID, None, "Sunday dread", ENTRY_ID, "t", "e", "b", "s"
-    )
-
-    assert result == OCCURRENCE_ID
-    assert patterns == []
-    [occurrence] = occurrences
-    assert occurrence[:5] == (USER_ID, None, PATTERN_ID, ENTRY_ID, "2026-05-01")
-    assert seen == [(USER_ID, None, PATTERN_ID)]

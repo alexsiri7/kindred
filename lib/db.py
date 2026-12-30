@@ -310,46 +310,13 @@ def get_pattern(
     return rows[0] if rows else None
 
 
-def insert_pattern(
-    user_id: str,
-    jwt_token: str | None,
-    name: str,
-    typical_thoughts: str | None = None,
-    typical_emotions: str | None = None,
-    typical_behaviors: str | None = None,
-    typical_sensations: str | None = None,
-    description: str | None = None,
-) -> str:
-    payload = {
-        "user_id": user_id,
-        "name": name,
-        "description": description,
-        "typical_thoughts": typical_thoughts,
-        "typical_emotions": typical_emotions,
-        "typical_behaviors": typical_behaviors,
-        "typical_sensations": typical_sensations,
-    }
-    res = _table(user_id, jwt_token, "patterns").insert(payload).execute()
-    rows = res.data or []
-    if not rows:
-        raise RuntimeError("insert_pattern returned no row")
-    return str(rows[0]["id"])
-
-
-def update_pattern_seen(user_id: str, jwt_token: str | None, pattern_id: str) -> None:
-    """Count one more occurrence and set ``last_seen_at``, atomically in the database."""
-    user_client(user_id, jwt_token).rpc(
-        "record_pattern_seen", {"p_pattern_id": pattern_id}
-    ).execute()
-
-
 # ---------------------------------------------------------------------------
 # pattern_occurrences
 # ---------------------------------------------------------------------------
-def insert_occurrence(
+def log_occurrence(
     user_id: str,
     jwt_token: str | None,
-    pattern_id: str,
+    pattern_name: str,
     entry_id: str,
     date: str,
     thoughts: str,
@@ -360,24 +327,27 @@ def insert_occurrence(
     trigger: str | None = None,
     notes: str | None = None,
 ) -> str:
+    """Create the pattern if missing, record the occurrence, and bump its count in one call."""
     payload = {
-        "user_id": user_id,
-        "pattern_id": pattern_id,
-        "entry_id": entry_id,
-        "date": date,
-        "thoughts": thoughts,
-        "emotions": emotions,
-        "behaviors": behaviors,
-        "sensations": sensations,
-        "intensity": intensity,
-        "trigger": trigger,
-        "notes": notes,
+        "p_pattern_name": pattern_name,
+        "p_entry_id": entry_id,
+        "p_date": date,
+        "p_thoughts": thoughts,
+        "p_emotions": emotions,
+        "p_behaviors": behaviors,
+        "p_sensations": sensations,
+        "p_intensity": intensity,
+        "p_trigger": trigger,
+        "p_notes": notes,
     }
-    res = _table(user_id, jwt_token, "pattern_occurrences").insert(payload).execute()
-    rows = res.data or []
-    if not rows:
-        raise RuntimeError("insert_occurrence returned no row")
-    return str(rows[0]["id"])
+    res = (
+        user_client(user_id, jwt_token)
+        .rpc("log_occurrence", cast(dict[str, str], payload))
+        .execute()
+    )
+    if not res.data:
+        raise RuntimeError("log_occurrence returned no row")
+    return str(res.data)
 
 
 def list_occurrences(
@@ -575,20 +545,18 @@ __all__ = [
     "get_pattern",
     "insert_connector_token",
     "insert_entry",
-    "insert_occurrence",
-    "insert_pattern",
     "list_connector_tokens",
     "list_oauth_grants",
     "list_occurrences",
     "list_occurrences_for_entry",
     "list_patterns",
     "list_recent_entries",
+    "log_occurrence",
     "match_entries",
     "revoke_connector_token",
     "transcript_enabled",
     "update_embedding",
     "update_entry",
     "update_my_settings",
-    "update_pattern_seen",
     "user_client",
 ]
