@@ -358,3 +358,99 @@ def test_delete_account_calls_rpc(
     assert res.status_code == 200
     assert res.json() == {"status": "deleted"}
     assert rpc_calls == ["delete_my_account"]
+
+
+# ---------------------------------------------------------------------------
+# entry deletion
+# ---------------------------------------------------------------------------
+ENTRY_ID = "aaaa1111-bbbb-2222-cccc-333333333333"
+
+
+def _use_stored_entries(monkeypatch: pytest.MonkeyPatch, stored: set[tuple[str, str]]) -> None:
+    """Back the entry lookup and delete with ``(user_id, entry_id)`` pairs."""
+
+    def get_entry(user_id: str, _jwt: str, entry_id: str) -> dict[str, Any] | None:
+        return {"id": entry_id} if (user_id, entry_id) in stored else None
+
+    def delete_entry(user_id: str, _jwt: str, entry_id: str) -> None:
+        stored.discard((user_id, entry_id))
+
+    monkeypatch.setattr(db, "get_entry_by_id", get_entry)
+    monkeypatch.setattr(db, "delete_entry", delete_entry)
+
+
+def test_delete_entry_removes_it_once(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    stored = {(USER_ID, ENTRY_ID)}
+    _use_stored_entries(monkeypatch, stored)
+
+    first = client.delete(f"/entries/{ENTRY_ID}")
+
+    assert first.status_code == 204
+    assert stored == set()
+    assert client.delete(f"/entries/{ENTRY_ID}").status_code == 404
+
+
+def test_delete_entry_of_another_user_returns_404(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    other = ("99999999-8888-7777-6666-555555555555", ENTRY_ID)
+    stored = {other}
+    _use_stored_entries(monkeypatch, stored)
+
+    res = client.delete(f"/entries/{ENTRY_ID}")
+
+    assert res.status_code == 404
+    assert stored == {other}
+
+
+# ---------------------------------------------------------------------------
+# single entry and pattern
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("occurrences", [[], [{"id": "o1"}]])
+def test_get_entry_includes_its_occurrences(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    occurrences: list[dict[str, Any]],
+) -> None:
+    entry = {"id": ENTRY_ID, "summary": "ok"}
+    tables = {"entries": [entry], "pattern_occurrences": occurrences}
+    monkeypatch.setattr(db, "user_client", lambda _uid, _jwt=None: _stub_supabase(tables))
+
+    res = client.get(f"/entries/{ENTRY_ID}")
+
+    assert res.status_code == 200
+    body = res.json()
+    assert (body["id"], body["summary"]) == (ENTRY_ID, "ok")
+    assert body["occurrences"] == occurrences
+
+
+def test_get_pattern_includes_its_occurrences(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    pattern_id = "bbbb1111-cccc-2222-dddd-333333333333"
+    tables = {
+        "patterns": [{"id": pattern_id, "name": "Sunday dread"}],
+        "pattern_occurrences": [{"id": "o1"}],
+    }
+    monkeypatch.setattr(db, "user_client", lambda _uid, _jwt=None: _stub_supabase(tables))
+
+    res = client.get(f"/patterns/{pattern_id}")
+
+    assert res.status_code == 200
+    assert res.json()["name"] == "Sunday dread"
+    assert res.json()["occurrences"] == [{"id": "o1"}]
+
+
+def test_get_pattern_returns_404(
+    monkeypatch: pytest.MonkeyPatch, client: TestClient
+) -> None:
+    monkeypatch.setattr(
+        db, "user_client", lambda _uid, _jwt=None: _stub_supabase({"patterns": []})
+    )
+
+    res = client.get("/patterns/bbbb1111-cccc-2222-dddd-333333333333")
+
+    assert res.status_code == 404
+    assert res.json()["detail"] == "pattern not found"
