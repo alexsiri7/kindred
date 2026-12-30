@@ -25,11 +25,11 @@ def _stub_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_resolve(token: str) -> str | None:
         return USER_ID if token else None
 
-    # main imported these symbols by name, so patch on `main`.
-    import main as main_module
+    # middleware imported these symbols by name, so patch on `middleware`.
+    import middleware as middleware_module
 
-    monkeypatch.setattr(main_module, "resolve_user_id", fake_resolve)
-    monkeypatch.setattr(main_module, "resolve_user_id_from_jwt", lambda token: None)
+    monkeypatch.setattr(middleware_module, "resolve_user_id", fake_resolve)
+    monkeypatch.setattr(middleware_module, "resolve_user_id_from_jwt", lambda token: None)
 
 
 @pytest.fixture
@@ -205,13 +205,13 @@ async def test_unauthenticated_returns_401_not_429(
     monkeypatch.setattr(settings_module.settings, "mcp_rate_limit_disabled", False)
     monkeypatch.setattr(settings_module.settings, "mcp_base_url", "https://test.example.com")
 
-    import main as main_module
+    import middleware as middleware_module
 
     async def reject(_token: str) -> str | None:
         return None
 
-    monkeypatch.setattr(main_module, "resolve_user_id", reject)
-    monkeypatch.setattr(main_module, "resolve_user_id_from_jwt", lambda _t: None)
+    monkeypatch.setattr(middleware_module, "resolve_user_id", reject)
+    monkeypatch.setattr(middleware_module, "resolve_user_id_from_jwt", lambda _t: None)
 
     from main import app
 
@@ -290,7 +290,7 @@ async def test_429_log_does_not_leak_body(
     secret_query = "deeply-personal-journal-content-DO-NOT-LOG"
     from main import app
 
-    with caplog.at_level("INFO", logger="main"):
+    with caplog.at_level("INFO", logger="middleware"):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as c:
@@ -379,7 +379,7 @@ async def test_non_tools_call_methods_do_not_crash(
 async def test_with_rate_limit_buffers_multi_chunk_body() -> None:
     """Body chunks split across multiple http.request events are reassembled."""
     from auth import current_user_id
-    from main import with_rate_limit
+    from middleware import with_rate_limit
 
     chunks = [
         b'{"jsonrpc":"2.0","id":1,"method":"tools/call",',

@@ -5,7 +5,7 @@ PRD step 3 specifies a connector-token fallback while we defer MCP OAuth 2.1
 and pasted by the user into their MCP client's connector config.
 
 The user_id resolved from the bearer token is published into a
-``contextvars.ContextVar`` by an ASGI middleware in ``main.py``, so tool bodies
+``contextvars.ContextVar`` by an ASGI middleware in ``middleware.py``, so tool bodies
 can read ``current_user_id.get()`` without depending on internal SDK shape.
 
 Future migration: replace ``ConnectorTokenVerifier`` with an OAuth 2.1
