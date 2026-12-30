@@ -143,3 +143,31 @@ def test_get_pattern_with_occurrences_raises_when_pattern_missing(
     monkeypatch.setattr(db, "get_pattern", lambda *a, **k: None)
     with pytest.raises(LookupError):
         patterns_service.get_pattern_with_occurrences(USER_ID, None, PATTERN_ID)
+
+
+def test_log_occurrence_reuses_pattern_and_uses_entry_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patterns: list[tuple[Any, ...]] = []
+    occurrences: list[tuple[Any, ...]] = []
+    seen: list[tuple[Any, ...]] = []
+
+    def fake_insert_occurrence(*args: Any) -> str:
+        occurrences.append(args)
+        return OCCURRENCE_ID
+
+    monkeypatch.setattr(db, "find_pattern_by_name", lambda *a: {"id": PATTERN_ID})
+    monkeypatch.setattr(db, "get_entry_by_id", lambda *a: {"date": "2026-05-01"})
+    monkeypatch.setattr(db, "insert_pattern", lambda *a: patterns.append(a))
+    monkeypatch.setattr(db, "insert_occurrence", fake_insert_occurrence)
+    monkeypatch.setattr(db, "update_pattern_seen", lambda *a: seen.append(a))
+
+    result = patterns_service.log_occurrence(
+        USER_ID, None, "Sunday dread", ENTRY_ID, "t", "e", "b", "s"
+    )
+
+    assert result == OCCURRENCE_ID
+    assert patterns == []
+    [occurrence] = occurrences
+    assert occurrence[:5] == (USER_ID, None, PATTERN_ID, ENTRY_ID, "2026-05-01")
+    assert seen == [(USER_ID, None, PATTERN_ID)]
