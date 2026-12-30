@@ -6,7 +6,7 @@ deployment. This module configures the shared ``lib.rate_limit.RateLimiter``
 from the MCP settings: one global bucket per user covers all tool
 invocations, plus optional per-tool buckets (default: ``search_entries``
 10/min) for the expensive paths. Breaches surface as HTTP 429 with
-``Retry-After`` from the ASGI middleware in ``main.py``.
+``Retry-After`` from the ASGI middleware in ``middleware.py``.
 
 The unauthenticated OAuth endpoints that create server state have no user to
 key on, so ``oauth_limiter`` applies the same ``RateLimiter`` with the source

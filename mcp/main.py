@@ -1,23 +1,20 @@
-"""FastMCP bootstrap: register tools, the kindred://guide resource, and ASGI bearer middleware."""
+"""FastMCP bootstrap: register tools, the kindred://guide resource, and build the ASGI app."""
 
 from __future__ import annotations
 
-import ipaddress
-import json
 import logging
-from collections.abc import Awaitable, Callable, MutableMapping
 from pathlib import Path
 from typing import Any
 
 from lib.error_reporting import init_error_reporting
-from lib.rate_limit import RateLimitDecision, RateLimiter
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 
 import rate_limit
 from audit import audited
-from auth import current_user_id, resolve_user_id, resolve_user_id_from_jwt, validate_secret_key
+from auth import validate_secret_key
+from middleware import ASGIApp, with_rate_limit, with_user_context
 from settings import Settings, settings
 from tools import entries as entry_tools
 from tools import patterns as pattern_tools
@@ -164,249 +161,6 @@ def kindred_guide() -> str:
 )
 def read_guide() -> str:
     return _read_guide_text()
-
-
-# ---------------------------------------------------------------------------
-# ASGI middleware: read Authorization header, resolve user_id into contextvar.
-# ---------------------------------------------------------------------------
-Scope = MutableMapping[str, Any]
-Receive = Callable[[], Awaitable[MutableMapping[str, Any]]]
-Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
-ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
-
-
-_PUBLIC_PATH_PREFIXES = ("/.well-known/", "/oauth/")
-
-
-def _is_public_path(path: str) -> bool:
-    return path.startswith(_PUBLIC_PATH_PREFIXES)
-
-
-def with_user_context(app: ASGIApp) -> ASGIApp:
-    async def wrapper(scope: Scope, receive: Receive, send: Send) -> None:
-        if scope.get("type") != "http":
-            await app(scope, receive, send)
-            return
-        path = scope.get("path", "")
-        if path == "/healthz":
-            await send(
-                {
-                    "type": "http.response.start",
-                    "status": 200,
-                    "headers": [[b"content-type", b"application/json"]],
-                }
-            )
-            await send({"type": "http.response.body", "body": b'{"ok":true}'})
-            return
-        if _is_public_path(path):
-            # OAuth + discovery endpoints are intentionally unauthenticated;
-            # let FastMCP's custom_route handlers serve them.
-            await app(scope, receive, send)
-            return
-        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers", [])}
-        auth = headers.get("authorization", "")
-        token = auth.split(" ", 1)[1].strip() if auth.lower().startswith("bearer ") else None
-
-        user_id: str | None = None
-        if token:
-            # JWTs always start with "eyJ" (base64 of '{"...'); try JWT first,
-            # then fall through to the connector-token DB lookup.
-            if token.startswith("eyJ"):
-                user_id = resolve_user_id_from_jwt(token)
-            if user_id is None:
-                user_id = await resolve_user_id(token)
-
-        if user_id is not None:
-            ctx_token = current_user_id.set(user_id)
-            try:
-                await app(scope, receive, send)
-            finally:
-                current_user_id.reset(ctx_token)
-            return
-
-        # Unauthenticated request to a protected path → 401 with the
-        # RFC 9728 resource_metadata pointer so MCP clients can discover
-        # the OAuth flow. Public OAuth/discovery routes are served by
-        # FastMCP's custom_route registration before middleware reaches them.
-        base = settings.mcp_base_url.rstrip("/") if settings.mcp_base_url else ""
-        resource_metadata_url = f"{base}/.well-known/oauth-protected-resource"
-        www_auth = f'Bearer realm="kindred", resource_metadata="{resource_metadata_url}"'
-        await send(
-            {
-                "type": "http.response.start",
-                "status": 401,
-                "headers": [
-                    [b"content-type", b"application/json"],
-                    [b"www-authenticate", www_auth.encode("ascii")],
-                ],
-            }
-        )
-        await send({"type": "http.response.body", "body": b'{"error":"unauthorized"}'})
-
-    return wrapper
-
-
-def _source_key(scope: Scope) -> str:
-    """Address an unauthenticated request is limited by.
-
-    Railway's edge puts the client address in X-Real-IP; its staff say a value
-    sent by the caller is overwritten, but the docs do not promise it. The
-    socket peer is the edge itself. IPv6 is grouped per /64, which one
-    subscriber usually controls whole.
-    """
-    peer = scope.get("client")
-    raw = peer[0] if peer else ""
-    for name, value in scope.get("headers", []):
-        if name == b"x-real-ip":
-            raw = value.decode("latin-1").strip()
-    try:
-        ip = ipaddress.ip_address(raw)
-    except ValueError:
-        return "unknown"
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is None:
-            return str(ipaddress.IPv6Network((int(ip), 64), strict=False))
-        ip = ip.ipv4_mapped
-    return str(ip)
-
-
-async def _send_429(send: Send, decision: RateLimitDecision) -> None:
-    retry_after = decision.retry_after_seconds
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 429,
-            "headers": [
-                [b"content-type", b"application/json"],
-                [b"retry-after", str(retry_after).encode("ascii")],
-            ],
-        }
-    )
-    body = f'{{"error":"rate_limited","retry_after":{retry_after}}}'.encode()
-    await send({"type": "http.response.body", "body": body})
-
-
-def with_rate_limit(app: ASGIApp, limiter: RateLimiter | None = None) -> ASGIApp:
-    """ASGI middleware: enforce per-user rate limits on /mcp/ tool calls (#42)
-    and per-source limits on /oauth/register and /oauth/authorize (#149).
-
-    Composes inside ``with_user_context`` so the resolved ``current_user_id``
-    is available. The other public paths (``/healthz``, ``/.well-known/...``,
-    ``/oauth/...``) and unauthenticated requests pass through — the upstream
-    401 handler runs before us, so a request that would 401 must not 429.
-    ``limiter`` replaces the per-user limiter only.
-
-    Body buffering is required because all MCP traffic flows through one
-    endpoint and we need ``params.name`` for per-tool buckets. We replay the
-    buffered body to the inner app so FastMCP sees an unmodified request.
-    """
-
-    async def wrapper(scope: Scope, receive: Receive, send: Send) -> None:
-        if scope.get("type") != "http":
-            await app(scope, receive, send)
-            return
-        path = scope.get("path", "")
-        if path in rate_limit.OAUTH_PER_SOURCE_PER_MIN:
-            decision = rate_limit.oauth_limiter().check(_source_key(scope), path)
-            if not decision.allowed:
-                logger.info(
-                    "rate_limited oauth path=%s retry_after=%d",
-                    path,
-                    decision.retry_after_seconds,
-                )
-                await _send_429(send, decision)
-                return
-        if _is_public_path(path):
-            await app(scope, receive, send)
-            return
-
-        user_id = current_user_id.get(None)
-        if user_id is None:
-            # Defensive: with the standard middleware order
-            # (with_user_context outer), unauthenticated requests are
-            # 401'd upstream and never reach here. This guards against
-            # direct mounts or reordering — auth must always win over 429.
-            await app(scope, receive, send)
-            return
-
-        active_limiter = limiter if limiter is not None else rate_limit.default_limiter()
-        if active_limiter.is_disabled:
-            # Kill-switch true bypass: skip body buffering entirely so the
-            # incident-response switch removes the middleware from the path.
-            await app(scope, receive, send)
-            return
-
-        # Buffer the request body so we can peek the JSON-RPC method/tool name.
-        body_chunks: list[bytes] = []
-        trailing: MutableMapping[str, Any] | None = None
-        more_body = True
-        while more_body:
-            message = await receive()
-            if message.get("type") == "http.request":
-                chunk = message.get("body", b"")
-                if chunk:
-                    body_chunks.append(chunk)
-                more_body = bool(message.get("more_body", False))
-            else:
-                # Disconnect or unexpected message — remember it so the
-                # inner app sees it on the next receive() (e.g. a slow
-                # tool body that polls request.is_disconnected()).
-                trailing = message
-                more_body = False
-        body_bytes = b"".join(body_chunks)
-
-        tool_name: str | None = None
-        if body_bytes:
-            try:
-                parsed = json.loads(body_bytes)
-            except json.JSONDecodeError:
-                logger.debug("rate_limit: body parse failed; per-tool cap will not apply")
-                parsed = None
-            if isinstance(parsed, dict) and parsed.get("method") == "tools/call":
-                params = parsed.get("params")
-                if isinstance(params, dict):
-                    name = params.get("name")
-                    if isinstance(name, str):
-                        tool_name = name
-
-        decision = active_limiter.check(user_id=user_id, tool_name=tool_name)
-
-        if not decision.allowed:
-            # Single-line INFO log for ops visibility — never log the body.
-            logger.info(
-                "rate_limited user=%s bucket=%s retry_after=%d",
-                user_id[:8],
-                tool_name or "global",
-                decision.retry_after_seconds,
-            )
-            await _send_429(send, decision)
-            return
-
-        # Replay the buffered body to the inner app: yield one http.request
-        # event, then forward subsequent reads to the original receive.
-        # Any trailing non-http.request message (e.g. http.disconnect) we
-        # consumed during buffering is replayed before falling through.
-        replayed = False
-        pending_trailing = trailing
-
-        async def replay_receive() -> MutableMapping[str, Any]:
-            nonlocal replayed, pending_trailing
-            if not replayed:
-                replayed = True
-                return {
-                    "type": "http.request",
-                    "body": body_bytes,
-                    "more_body": False,
-                }
-            if pending_trailing is not None:
-                msg = pending_trailing
-                pending_trailing = None
-                return msg
-            return await receive()
-
-        await app(scope, replay_receive, send)
-
-    return wrapper
 
 
 def _truncate_to_cap(
