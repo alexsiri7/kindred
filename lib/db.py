@@ -508,25 +508,96 @@ def update_my_settings(
     return stored
 
 
+def delete_account(user_id: str, jwt_token: str) -> None:
+    """Delete the caller's ``auth.users`` row via the security-definer RPC.
+
+    FK ``ON DELETE CASCADE`` on every user-owned table cleans up app data
+    atomically. Requires the caller's JWT.
+    """
+    user_client(user_id, jwt_token).rpc("delete_my_account", {}).execute()
+
+
+# ---------------------------------------------------------------------------
+# connector_tokens
+# ---------------------------------------------------------------------------
+def insert_connector_token(
+    user_id: str, jwt_token: str, token: str, expires_at: str
+) -> dict[str, Any]:
+    res = (
+        _table(user_id, jwt_token, "connector_tokens")
+        .insert(
+            {
+                "user_id": user_id,
+                "token": token,
+                "expires_at": expires_at,
+            }
+        )
+        .execute()
+    )
+    rows = cast(list[dict[str, Any]], res.data or [])
+    return rows[0] if rows else {}
+
+
+def find_connector_token_user(token: str) -> str | None:
+    """Resolve a bearer token to its ``user_id`` via the security-definer RPC."""
+    res = anon_client().rpc("lookup_connector_token", {"p_token": token}).execute()
+    user_id = res.data
+    if not user_id:
+        return None
+    return str(user_id)
+
+
+def list_connector_tokens(
+    user_id: str, jwt_token: str, columns: str
+) -> list[dict[str, Any]]:
+    res = (
+        _table(user_id, jwt_token, "connector_tokens")
+        .select(columns)
+        .eq("user_id", user_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
+    return cast(list[dict[str, Any]], res.data or [])
+
+
+def revoke_connector_token(
+    user_id: str, jwt_token: str, token_id: str, revoked_at: str
+) -> dict[str, Any] | None:
+    res = (
+        _table(user_id, jwt_token, "connector_tokens")
+        .update({"revoked_at": revoked_at})
+        .eq("id", token_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+    rows = cast(list[dict[str, Any]], res.data or [])
+    return rows[0] if rows else None
+
+
 __all__ = [
     "anon_client",
+    "delete_account",
     "delete_entry",
     "fetch_all_rows",
+    "find_connector_token_user",
     "find_pattern_by_name",
     "get_auth_user",
     "get_entry_by_date",
     "get_entry_by_id",
     "get_pattern",
+    "insert_connector_token",
     "insert_embedding",
     "insert_entry",
     "insert_occurrence",
     "insert_pattern",
+    "list_connector_tokens",
     "list_oauth_grants",
     "list_occurrences",
     "list_occurrences_for_entry",
     "list_patterns",
     "list_recent_entries",
     "match_entries",
+    "revoke_connector_token",
     "transcript_enabled",
     "update_embedding",
     "update_entry",
