@@ -578,6 +578,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
             body = await request.json()
         except Exception:
             return _cors_error("invalid_request", "JSON body required")
+        if not isinstance(body, dict):
+            return _cors_error("invalid_request", "JSON object body required")
 
         flow_id = str(body.get("flow_id", ""))
         access_token = str(body.get("access_token", ""))

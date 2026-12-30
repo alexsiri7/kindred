@@ -158,6 +158,26 @@ async def test_code_from_session_missing_fields(client: httpx.AsyncClient) -> No
     assert res.status_code == 400
 
 
+@pytest.mark.parametrize(
+    "raw_body",
+    [b"[]", b'"hello"', b"123", b"null"],
+    ids=["array", "string", "number", "null"],
+)
+async def test_code_from_session_rejects_non_object_json(
+    client: httpx.AsyncClient, raw_body: bytes
+) -> None:
+    res = await client.post(
+        "/oauth/code-from-session",
+        content=raw_body,
+        headers={"Content-Type": "application/json"},
+    )
+    assert res.status_code == 400
+    assert res.json()["error"] == "invalid_request"
+    assert res.headers["access-control-allow-origin"] == "https://kindred.interstellarai.net"
+    assert res.headers["access-control-allow-methods"] == "POST, OPTIONS"
+    assert res.headers["access-control-allow-headers"] == "Content-Type"
+
+
 async def test_code_from_session_flow_id_is_single_use(client: httpx.AsyncClient) -> None:
     _seed_session("flow-3")
     token = _make_supabase_jwt()
