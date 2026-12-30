@@ -189,13 +189,7 @@ def update_entry(
 
 
 def delete_entry(user_id: str, jwt_token: str | None, entry_id: str) -> None:
-    (
-        _table(user_id, jwt_token, "entry_embeddings")
-        .delete()
-        .eq("user_id", user_id)
-        .eq("entry_id", entry_id)
-        .execute()
-    )
+    """Delete an entry; its embedding is removed by the foreign-key cascade."""
     (
         _table(user_id, jwt_token, "entries")
         .delete()

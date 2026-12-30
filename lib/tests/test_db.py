@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import jwt
 import pytest
+from postgrest.exceptions import APIError
 
 from lib import db
 from lib import settings as settings_module
@@ -287,22 +288,59 @@ def test_revoke_connector_token_returns_none_when_no_row_matched(
 
 
 def test_delete_entry_only_targets_the_owners_entry(monkeypatch: pytest.MonkeyPatch) -> None:
-    requests: list[httpx.Request] = []
+    requests = _record_requests(monkeypatch, httpx.Response(200, json=[]))
+
+    db.delete_entry(USER_ID, "jwt", "entry-1")
+
+    [request] = requests
+    assert (request.method, request.url.path) == ("DELETE", "/rest/v1/entries")
+    assert request.url.params["user_id"] == f"eq.{USER_ID}"
+    assert request.url.params["id"] == "eq.entry-1"
+
+
+def test_failed_delete_entry_keeps_entry_and_embedding_searchable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry_row = {"id": "entry-1", "user_id": USER_ID, "summary": "today was hard"}
+    embedding_row = {"entry_id": "entry-1", "similarity": 0.9, "content": "today was hard"}
+    entries = {"entry-1": entry_row}
+    embeddings = {"entry-1": embedding_row}
+    fail_entries_delete = True
 
     def respond(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json=[])
+        if request.method == "DELETE" and request.url.path == "/rest/v1/entry_embeddings":
+            entry_id = request.url.params["entry_id"].removeprefix("eq.")
+            embeddings.pop(entry_id, None)
+            return httpx.Response(200, json=[])
+        if request.method == "DELETE" and request.url.path == "/rest/v1/entries":
+            if fail_entries_delete:
+                return httpx.Response(500, json={"message": "boom"})
+            entry_id = request.url.params["id"].removeprefix("eq.")
+            entries.pop(entry_id, None)
+            embeddings.pop(entry_id, None)
+            return httpx.Response(200, json=[])
+        if request.method == "GET" and request.url.path == "/rest/v1/entries":
+            entry_id = request.url.params["id"].removeprefix("eq.")
+            row = entries.get(entry_id)
+            return httpx.Response(200, json=[row] if row else [])
+        if request.method == "POST" and request.url.path == "/rest/v1/rpc/match_entries":
+            return httpx.Response(200, json=list(embeddings.values()))
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
 
     client = httpx.Client(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(db, "_http", lambda: client)
 
+    with pytest.raises(APIError):
+        db.delete_entry(USER_ID, "jwt", "entry-1")
+
+    assert db.get_entry_by_id(USER_ID, "jwt", "entry-1") == entry_row
+    assert db.match_entries(USER_ID, "jwt", [0.1, 0.2]) == [embedding_row]
+
+    fail_entries_delete = False
     db.delete_entry(USER_ID, "jwt", "entry-1")
 
-    for request in requests:
-        assert request.method == "DELETE"
-        assert request.url.params["user_id"] == f"eq.{USER_ID}"
-    [entry_delete] = [r for r in requests if r.url.path == "/rest/v1/entries"]
-    assert entry_delete.url.params["id"] == "eq.entry-1"
+    assert db.get_entry_by_id(USER_ID, "jwt", "entry-1") is None
+    assert db.match_entries(USER_ID, "jwt", [0.1, 0.2]) == []
 
 
 PID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
