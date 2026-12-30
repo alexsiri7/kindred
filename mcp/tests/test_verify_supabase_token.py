@@ -19,10 +19,6 @@ import oauth as oauth_module
 
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Patch via ``oauth_module.settings`` (not ``settings_module.settings``)
-    # because ``test_settings.py`` calls ``importlib.reload(settings)`` and
-    # diverges the two module-level references — ``oauth.py`` keeps its
-    # original instance, so that's the one the helper actually reads.
     monkeypatch.setattr(oauth_module.settings, "supabase_url", "https://supabase.test.example.com")
     monkeypatch.setattr(oauth_module.settings, "supabase_anon_key", "test-anon-key")
 
