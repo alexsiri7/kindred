@@ -244,3 +244,37 @@ describe('Settings — export', () => {
     ).toBeInTheDocument()
   })
 })
+
+describe('Settings — request timing and section mount order', () => {
+  beforeEach(() => {
+    apiGet.mockReset()
+  })
+
+  it('starts the token request on page mount before settings resolve and mounts sections only after', async () => {
+    let resolveSettings!: (value: typeof SETTINGS_RESPONSE) => void
+    const settingsPending = new Promise<typeof SETTINGS_RESPONSE>((resolve) => {
+      resolveSettings = resolve
+    })
+
+    apiGet.mockImplementation((path: string) => {
+      if (path === '/settings') return settingsPending
+      if (path === '/connect/tokens') return Promise.resolve([ACTIVE_TOKEN])
+      throw new Error(`unexpected GET ${path}`)
+    })
+
+    render(<Settings />)
+
+    expect(screen.getByText(/Loading…/)).toBeInTheDocument()
+    expect(apiGet).toHaveBeenNthCalledWith(1, '/settings')
+    expect(apiGet).toHaveBeenNthCalledWith(2, '/connect/tokens')
+    expect(screen.queryByText(/Connector tokens/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Export everything/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Delete account/i)).not.toBeInTheDocument()
+
+    resolveSettings(SETTINGS_RESPONSE)
+
+    expect(await screen.findByText(/Active/)).toBeInTheDocument()
+    expect(screen.getByText(/Export everything/i)).toBeInTheDocument()
+    expect(screen.getByText(/Delete account/i)).toBeInTheDocument()
+  })
+})
