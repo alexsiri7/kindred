@@ -56,7 +56,8 @@ export function Settings() {
   }
 
   if (error) return <p style={{ color: 'var(--rust)' }}>{error}</p>
-  if (!settings) return <p style={{ color: 'var(--ink-3)' }}>Loading…</p>
+  if (!settings || !initialTokens)
+    return <p style={{ color: 'var(--ink-3)' }}>Loading…</p>
 
   return (
     <>

@@ -12,7 +12,7 @@ export type TokenStatus = 'revoked' | 'expired' | 'active'
  */
 export function tokenStatus(
   token: ConnectorTokenSummary,
-  now: Date = new Date(),
+  now: Date,
 ): TokenStatus {
   if (token.revoked_at) return 'revoked'
   if (token.expires_at && new Date(token.expires_at) < now) return 'expired'
@@ -23,18 +23,13 @@ export function listConnectorTokens(): Promise<ConnectorTokenSummary[]> {
   return api.get<ConnectorTokenSummary[]>('/connect/tokens')
 }
 
-export async function revokeConnectorToken(
-  id: string,
-): Promise<ConnectorTokenSummary[]> {
-  await api.post(`/connect/tokens/${pathSegment(id)}/revoke`)
-  return listConnectorTokens()
+export function revokeConnectorToken(id: string): Promise<unknown> {
+  return api.post(`/connect/tokens/${pathSegment(id)}/revoke`)
 }
 
 export async function reissueConnectorToken(
   id: string,
-): Promise<{ token: ConnectorToken; tokens: ConnectorTokenSummary[] }> {
-  await api.post(`/connect/tokens/${pathSegment(id)}/revoke`)
-  const token = await api.post<ConnectorToken>('/connect/token')
-  const tokens = await listConnectorTokens()
-  return { token, tokens }
+): Promise<ConnectorToken> {
+  await revokeConnectorToken(id)
+  return api.post<ConnectorToken>('/connect/token')
 }

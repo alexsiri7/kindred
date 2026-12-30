@@ -181,6 +181,40 @@ describe('Settings — connector tokens section', () => {
       await screen.findByText(/kdr_new_token_value_12345/),
     ).toBeInTheDocument()
   })
+
+  it('surfaces the reissued token without waiting for the follow-up list refresh', async () => {
+    let tokenCalls = 0
+    apiGet.mockImplementation((path: string) => {
+      if (path === '/settings') return Promise.resolve(SETTINGS_RESPONSE)
+      if (path === '/connect/tokens') {
+        tokenCalls += 1
+        if (tokenCalls === 1) return Promise.resolve([ACTIVE_TOKEN])
+        return new Promise(() => {})
+      }
+      return Promise.reject(new Error(`unexpected GET ${path}`))
+    })
+    apiPost
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({
+        token: 'kdr_new_token_value_12345',
+        created_at: '2026-05-04T00:00:00Z',
+        expires_at: '2099-08-02T00:00:00Z',
+      })
+
+    render(<Settings />)
+    const reissueButton = await screen.findByRole('button', {
+      name: /Revoke and reissue/i,
+    })
+
+    fireEvent.click(reissueButton)
+
+    expect(
+      await screen.findByText(/kdr_new_token_value_12345/),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(tokenCalls).toBe(2)
+    })
+  })
 })
 
 describe('Settings — delete account', () => {
@@ -276,5 +310,9 @@ describe('Settings — request timing and section mount order', () => {
     expect(await screen.findByText(/Active/)).toBeInTheDocument()
     expect(screen.getByText(/Export everything/i)).toBeInTheDocument()
     expect(screen.getByText(/Delete account/i)).toBeInTheDocument()
+    const tokenCalls = (apiGet as Mock).mock.calls.filter(
+      (c) => c[0] === '/connect/tokens',
+    )
+    expect(tokenCalls).toHaveLength(1)
   })
 })

@@ -18,21 +18,13 @@ const STATUS_LABEL: Record<TokenStatus, React.ReactNode> = {
 export function ConnectorTokensSection({
   initialTokens,
 }: {
-  initialTokens?: Promise<ConnectorTokenSummary[]>
+  initialTokens: Promise<ConnectorTokenSummary[]>
 }) {
   const [tokens, setTokens] = useState<ConnectorTokenSummary[]>([])
   const [reissued, setReissued] = useState<ConnectorToken | null>(null)
 
   useEffect(() => {
-    let active = true
-    ;(initialTokens ?? listConnectorTokens())
-      .then((list) => {
-        if (active) setTokens(list)
-      })
-      .catch(() => {})
-    return () => {
-      active = false
-    }
+    initialTokens.then(setTokens).catch(() => {})
   }, [initialTokens])
 
   const revokeToken = async (id: string) => {
@@ -42,7 +34,8 @@ export function ConnectorTokensSection({
       )
     )
       return
-    setTokens(await revokeConnectorToken(id))
+    await revokeConnectorToken(id)
+    setTokens(await listConnectorTokens())
   }
 
   const reissueToken = async (id: string) => {
@@ -52,9 +45,8 @@ export function ConnectorTokensSection({
       )
     )
       return
-    const { token, tokens: updated } = await reissueConnectorToken(id)
-    setReissued(token)
-    setTokens(updated)
+    setReissued(await reissueConnectorToken(id))
+    setTokens(await listConnectorTokens())
   }
 
   const now = new Date()
