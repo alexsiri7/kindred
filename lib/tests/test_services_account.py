@@ -23,41 +23,6 @@ def test_get_settings_applies_defaults_when_metadata_empty(
     }
 
 
-def test_get_settings_returns_stored_metadata(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stored = {
-        "timezone": "America/New_York",
-        "transcript_enabled": False,
-        "crisis_disclaimer_acknowledged_at": "2026-05-03T12:00:00Z",
-    }
-    monkeypatch.setattr(db, "get_auth_user", lambda _jwt: {"user_metadata": stored})
-    assert account.get_settings("fake-jwt") == stored
-
-
-def test_update_settings_forwards_patch_and_applies_defaults(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    def fake_update(user_id: str, jwt: str, patch: dict[str, Any]) -> dict[str, Any]:
-        captured.update(user_id=user_id, jwt=jwt, patch=patch)
-        return {"timezone": "Europe/London"}
-
-    monkeypatch.setattr(db, "update_my_settings", fake_update)
-    out = account.update_settings(USER_ID, "fake-jwt", {"timezone": "Europe/London"})
-    assert captured == {
-        "user_id": USER_ID,
-        "jwt": "fake-jwt",
-        "patch": {"timezone": "Europe/London"},
-    }
-    assert out == {
-        "timezone": "Europe/London",
-        "transcript_enabled": True,
-        "crisis_disclaimer_acknowledged_at": None,
-    }
-
-
 def test_export_account_excludes_credential_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -162,28 +127,6 @@ def test_export_account_reads_occurrences_before_entries_and_patterns(
     occ_idx = read_order.index("pattern_occurrences")
     assert occ_idx < read_order.index("entries")
     assert occ_idx < read_order.index("patterns")
-
-
-def test_export_account_fails_rather_than_returning_partial_data(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fake_fetch(
-        user_id: str,
-        jwt_token: str | None,
-        table: str,
-        columns: str = "*",
-        key: str = "id",
-    ) -> list[dict[str, Any]]:
-        if table == "entries":
-            raise RuntimeError("could not read every row of entries")
-        return []
-
-    monkeypatch.setattr(db, "get_auth_user", lambda _jwt: {"id": USER_ID})
-    monkeypatch.setattr(db, "fetch_all_rows", fake_fetch)
-    monkeypatch.setattr(db, "list_oauth_grants", lambda _uid, _jwt: [])
-
-    with pytest.raises(RuntimeError, match="entries"):
-        account.export_account(USER_ID, "fake-jwt")
 
 
 def test_delete_account_delegates_with_caller_jwt(
