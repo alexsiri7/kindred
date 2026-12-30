@@ -71,10 +71,8 @@ async def _send_429(send: Send, decision: RateLimitDecision) -> None:
 
 def bearer_token(headers: Iterable[Sequence[bytes]]) -> str | None:
     """Extract the Bearer credential from raw ASGI header pairs, or ``None``."""
-    auth = ""
-    for name, value in headers:
-        if name.lower() == b"authorization":
-            auth = value.decode("latin-1")
+    decoded = {k.decode().lower(): v.decode() for k, v in headers}
+    auth = decoded.get("authorization", "")
     if not auth.lower().startswith("bearer "):
         return None
     return auth.split(" ", 1)[1].strip() or None
@@ -82,8 +80,6 @@ def bearer_token(headers: Iterable[Sequence[bytes]]) -> str | None:
 
 async def resolve_bearer(token: str) -> str | None:
     """Resolve a bearer token to a ``user_id``, trying JWT before connector lookup."""
-    if not token:
-        return None
     # JWTs always start with "eyJ" (base64 of '{"...'); try JWT first,
     # then fall through to the connector-token DB lookup.
     if token.startswith("eyJ"):
@@ -139,7 +135,7 @@ def _source_key(scope: Scope) -> str:
     peer = scope.get("client")
     raw = peer[0] if peer else ""
     for name, value in scope.get("headers", []):
-        if name.lower() == b"x-real-ip":
+        if name == b"x-real-ip":
             raw = value.decode("latin-1").strip()
     try:
         ip = ipaddress.ip_address(raw)
@@ -158,7 +154,7 @@ def tool_name_from_body(body: bytes) -> str | None:
         return None
     try:
         parsed = json.loads(body)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except json.JSONDecodeError:
         logger.debug("rate_limit: body parse failed; per-tool cap will not apply")
         return None
     if not isinstance(parsed, dict) or parsed.get("method") != "tools/call":

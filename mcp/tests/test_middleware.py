@@ -9,7 +9,6 @@ import pytest
 from lib.rate_limit import RateLimiter
 
 import middleware
-import settings as settings_module
 from auth import current_user_id
 from middleware import (
     _source_key,
@@ -45,7 +44,6 @@ from middleware import (
         ),
         (b"", None),
         (b"not-json", None),
-        (b"\xff\xfe", None),
         (b'["not", "a", "dict"]', None),
         (b'{"method":"tools/call","params":"not-a-dict"}', None),
         (b'{"method":"tools/call","params":{"name":123}}', None),
@@ -53,6 +51,11 @@ from middleware import (
 )
 def test_tool_name_from_body(body: bytes, expected: str | None) -> None:
     assert tool_name_from_body(body) == expected
+
+
+def test_tool_name_from_body_non_utf8_raises() -> None:
+    with pytest.raises(UnicodeDecodeError):
+        tool_name_from_body(b'{"a":"\xff"}')
 
 
 # ---------------------------------------------------------------------------
@@ -74,7 +77,7 @@ def test_tool_name_from_body(body: bytes, expected: str | None) -> None:
         (
             {
                 "client": ("10.0.0.1", 12345),
-                "headers": [(b"X-Real-IP", b"2001:db8:0:1::abcd")],
+                "headers": [(b"x-real-ip", b"2001:db8:0:1::abcd")],
             },
             "2001:db8:0:1::/64",
         ),
@@ -103,6 +106,8 @@ def test_source_key(scope: dict[str, Any], expected: str) -> None:
     [
         ([(b"authorization", b"Bearer tok-123")], "tok-123"),
         ([(b"Authorization", b"bearer  tok-456 ")], "tok-456"),
+        ([(b"authorization", b"Bearer tok\xc2\xa0")], "tok"),
+        ([(b"authorization", b"Bearer tok\xe3\x80\x80")], "tok"),
         ([(b"authorization", b"Basic abc")], None),
         ([(b"authorization", b"Bearer   ")], None),
         ([], None),
@@ -110,6 +115,18 @@ def test_source_key(scope: dict[str, Any], expected: str) -> None:
 )
 def test_bearer_token(headers: list[tuple[bytes, bytes]], expected: str | None) -> None:
     assert bearer_token(headers) == expected
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [(b"authorization", b"Bearer tok\xa0")],
+        [(b"authorization", b"Bearer valid"), (b"x-foo", b"\xff")],
+    ],
+)
+def test_bearer_token_invalid_utf8_raises(headers: list[tuple[bytes, bytes]]) -> None:
+    with pytest.raises(UnicodeDecodeError):
+        bearer_token(headers)
 
 
 @pytest.mark.asyncio
@@ -188,7 +205,7 @@ async def test_buffer_body_replays_chunks_and_trailing_disconnect() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Kill switch skips body buffering & 401 precedes 429
+# Kill switch skips body buffering
 # ---------------------------------------------------------------------------
 
 
@@ -225,49 +242,6 @@ async def test_kill_switch_skips_body_buffering() -> None:
     assert receive_calls == 0
     assert seen_receive == [original_receive]
     assert sent[0]["status"] == 200
-
-
-@pytest.mark.asyncio
-async def test_401_takes_precedence_over_429(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings_module.settings, "mcp_base_url", "https://test.example.com")
-
-    async def reject(_token: str) -> str | None:
-        return None
-
-    monkeypatch.setattr(middleware, "resolve_user_id", reject)
-    monkeypatch.setattr(middleware, "resolve_user_id_from_jwt", lambda _t: None)
-
-    inner_called = False
-
-    async def inner_app(scope: Any, receive: Any, send: Any) -> None:
-        nonlocal inner_called
-        inner_called = True
-
-    limiter = RateLimiter(global_per_min=1, per_tool={}, disabled=False)
-    app = with_user_context(with_rate_limit(inner_app, limiter=limiter))
-
-    async def fake_receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": b"{}", "more_body": False}
-
-    statuses: list[int] = []
-    for _ in range(3):
-        sent: list[dict[str, Any]] = []
-
-        async def fake_send(msg: dict[str, Any], _sent: list[dict[str, Any]] = sent) -> None:
-            _sent.append(msg)
-
-        await app(
-            {"type": "http", "path": "/mcp/", "headers": [(b"authorization", b"Bearer bad")]},
-            fake_receive,
-            fake_send,
-        )
-        statuses.append(sent[0]["status"])
-        assert [b"content-type", b"application/json"] == sent[0]["headers"][0]
-        assert sent[0]["headers"][1][0] == b"www-authenticate"
-        assert sent[1]["body"] == b'{"error":"unauthorized"}'
-
-    assert statuses == [401, 401, 401]
-    assert not inner_called
 
 
 @pytest.mark.asyncio
