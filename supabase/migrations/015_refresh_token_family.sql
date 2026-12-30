@@ -23,7 +23,7 @@ volatile
 security definer
 set search_path = public
 as $$
-    -- Must split tokens as _login_root() in mcp/oauth.py does.
+    -- Must split tokens as login_root() in mcp/oauth_rules.py does.
     insert into oauth_refresh_tokens
         (token, user_id, email, client_id, scope, expires_at, access_token_issued_at, family_id)
     values
