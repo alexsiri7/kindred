@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import jwt
-import platformdirs
 import psycopg
 import pytest
 from postgrest.exceptions import APIError
@@ -47,18 +48,9 @@ def _apply_migrations(conn: psycopg.Connection[Any]) -> None:
         grant execute on function auth.uid() to authenticated, anon;
         """
     )
-    has_pgcrypto = conn.execute(
-        "select exists (select 1 from pg_available_extensions where name = 'pgcrypto')"
-    ).fetchone()
-    pgcrypto_available = bool(has_pgcrypto and has_pgcrypto[0])
-
     for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-        migration_sql = path.read_text()
-        if not pgcrypto_available:
-            migration_sql = migration_sql.replace(
-                "create extension if not exists pgcrypto;",
-                "-- pgcrypto unavailable in embedded test Postgres",
-            )
+        # The embedded test Postgres does not ship pgcrypto, and no migration uses it.
+        migration_sql = path.read_text().replace("create extension if not exists pgcrypto;", "")
         conn.execute(migration_sql)
     conn.execute(
         "grant select, insert, update, delete on all tables in schema public to authenticated;"
@@ -67,6 +59,12 @@ def _apply_migrations(conn: psycopg.Connection[Any]) -> None:
 
 @pytest.fixture(scope="module")
 def pg_uri(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    if importlib.util.find_spec("pgserver") is None:
+        pytest.skip(
+            "pgserver wheels exist only for Python 3.12 on macOS, Linux x86_64, Windows amd64"
+        )
+    import platformdirs
+
     runtime_dir = tmp_path_factory.mktemp("pg-rt")
     pgdata_dir = tmp_path_factory.mktemp("pg-data")
     mp = pytest.MonkeyPatch()
@@ -149,14 +147,22 @@ def _seed_user_and_entry(pg_uri: str) -> tuple[str, str]:
     return user_id, entry_id
 
 
-def _counts_for_user(
+def _clock_timestamp(pg_uri: str) -> datetime:
+    with psycopg.connect(pg_uri) as conn:
+        row = conn.execute("select clock_timestamp()").fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _rows_for_user(
     pg_uri: str, user_id: str
 ) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
     with psycopg.connect(pg_uri) as conn:
         patterns = conn.execute(
             """
             select id::text, name, occurrence_count, typical_thoughts,
-                   typical_emotions, typical_behaviors, typical_sensations
+                   typical_emotions, typical_behaviors, typical_sensations,
+                   last_seen_at
             from patterns
             where user_id = %s
             """,
@@ -164,9 +170,12 @@ def _counts_for_user(
         ).fetchall()
         occurrences = conn.execute(
             """
-            select id::text, pattern_id::text, entry_id::text, date::text
+            select id::text, pattern_id::text, entry_id::text, date::text,
+                   thoughts, emotions, behaviors, sensations,
+                   intensity, trigger, notes
             from pattern_occurrences
             where user_id = %s
+            order by created_at, id
             """,
             (user_id,),
         ).fetchall()
@@ -209,7 +218,7 @@ def test_log_occurrence_rolls_back_new_pattern_when_occurrence_insert_fails_and_
                 notes="before bed",
             )
 
-        patterns, occurrences = _counts_for_user(pg_uri, user_id)
+        patterns, occurrences = _rows_for_user(pg_uri, user_id)
         assert patterns == []
         assert occurrences == []
     finally:
@@ -219,6 +228,7 @@ def test_log_occurrence_rolls_back_new_pattern_when_occurrence_insert_fails_and_
             )
             conn.execute("drop function if exists fail_occurrence_insert()")
 
+    before_log = _clock_timestamp(pg_uri)
     occ_id = db.log_occurrence(
         user_id,
         None,
@@ -233,10 +243,20 @@ def test_log_occurrence_rolls_back_new_pattern_when_occurrence_insert_fails_and_
         trigger="Sunday evening",
         notes="before bed",
     )
+    after_log = _clock_timestamp(pg_uri)
 
-    patterns, occurrences = _counts_for_user(pg_uri, user_id)
+    patterns, occurrences = _rows_for_user(pg_uri, user_id)
     assert len(patterns) == 1
-    pattern_id, name, count, thoughts, emotions, behaviors, sensations = patterns[0]
+    (
+        pattern_id,
+        name,
+        count,
+        thoughts,
+        emotions,
+        behaviors,
+        sensations,
+        last_seen_at,
+    ) = patterns[0]
     assert name == "Sunday dread"
     assert count == 1
     assert (thoughts, emotions, behaviors, sensations) == (
@@ -245,7 +265,22 @@ def test_log_occurrence_rolls_back_new_pattern_when_occurrence_insert_fails_and_
         "doomscrolling",
         "tight chest",
     )
-    assert occurrences == [(occ_id, pattern_id, entry_id, "2026-05-01")]
+    assert before_log <= last_seen_at <= after_log
+    assert occurrences == [
+        (
+            occ_id,
+            pattern_id,
+            entry_id,
+            "2026-05-01",
+            "this week will be brutal",
+            "dread",
+            "doomscrolling",
+            "tight chest",
+            4,
+            "Sunday evening",
+            "before bed",
+        )
+    ]
 
 
 def test_log_occurrence_rolls_back_occurrence_when_count_update_fails_and_retry_counts_once(
@@ -263,8 +298,13 @@ def test_log_occurrence_rolls_back_occurrence_when_count_update_fails_and_retry_
         "doomscrolling",
         "tight chest",
     )
+    stale_seen_at = datetime(2020, 1, 1, tzinfo=UTC)
 
     with psycopg.connect(pg_uri, autocommit=True) as conn:
+        conn.execute(
+            "update patterns set last_seen_at = %s where user_id = %s",
+            (stale_seen_at, user_id),
+        )
         conn.execute(
             """
             create or replace function fail_pattern_count_update() returns trigger
@@ -288,21 +328,56 @@ def test_log_occurrence_rolls_back_occurrence_when_count_update_fails_and_retry_
                 entry_id,
                 "2026-05-01",
                 "second thought",
-                "dread",
+                "unease",
                 "avoidance",
                 "heavy shoulders",
+                intensity=5,
+                trigger="Sunday night",
+                notes="before sleep",
             )
 
-        patterns, occurrences = _counts_for_user(pg_uri, user_id)
+        patterns, occurrences = _rows_for_user(pg_uri, user_id)
         assert len(patterns) == 1
-        pattern_id = patterns[0][0]
-        assert patterns[0][2] == 1
-        assert occurrences == [(first_occ_id, pattern_id, entry_id, "2026-05-01")]
+        (
+            pattern_id,
+            name,
+            count,
+            typical_thoughts,
+            typical_emotions,
+            typical_behaviors,
+            typical_sensations,
+            last_seen_at,
+        ) = patterns[0]
+        assert name == "Sunday dread"
+        assert count == 1
+        assert (
+            typical_thoughts,
+            typical_emotions,
+            typical_behaviors,
+            typical_sensations,
+        ) == ("first thought", "dread", "doomscrolling", "tight chest")
+        assert last_seen_at == stale_seen_at
+        assert occurrences == [
+            (
+                first_occ_id,
+                pattern_id,
+                entry_id,
+                "2026-05-01",
+                "first thought",
+                "dread",
+                "doomscrolling",
+                "tight chest",
+                None,
+                None,
+                None,
+            )
+        ]
     finally:
         with psycopg.connect(pg_uri, autocommit=True) as conn:
             conn.execute("drop trigger if exists inject_pattern_count_update_failure on patterns")
             conn.execute("drop function if exists fail_pattern_count_update()")
 
+    before_retry = _clock_timestamp(pg_uri)
     second_occ_id = db.log_occurrence(
         user_id,
         None,
@@ -310,17 +385,65 @@ def test_log_occurrence_rolls_back_occurrence_when_count_update_fails_and_retry_
         entry_id,
         "2026-05-01",
         "second thought",
-        "dread",
+        "unease",
         "avoidance",
         "heavy shoulders",
+        intensity=5,
+        trigger="Sunday night",
+        notes="before sleep",
     )
+    after_retry = _clock_timestamp(pg_uri)
 
-    patterns, occurrences = _counts_for_user(pg_uri, user_id)
+    patterns, occurrences = _rows_for_user(pg_uri, user_id)
     assert len(patterns) == 1
-    assert patterns[0][1] == "Sunday dread"
-    assert patterns[0][2] == 2
-    assert {row[0] for row in occurrences} == {first_occ_id, second_occ_id}
-    assert all(row[1] == pattern_id for row in occurrences)
+    (
+        _,
+        name,
+        count,
+        typical_thoughts,
+        typical_emotions,
+        typical_behaviors,
+        typical_sensations,
+        last_seen_at,
+    ) = patterns[0]
+    assert name == "Sunday dread"
+    assert count == 2
+    assert (
+        typical_thoughts,
+        typical_emotions,
+        typical_behaviors,
+        typical_sensations,
+    ) == ("first thought", "dread", "doomscrolling", "tight chest")
+    assert before_retry <= last_seen_at <= after_retry
+
+    occ_by_id = {row[0]: row for row in occurrences}
+    assert set(occ_by_id) == {first_occ_id, second_occ_id}
+    assert occ_by_id[first_occ_id] == (
+        first_occ_id,
+        pattern_id,
+        entry_id,
+        "2026-05-01",
+        "first thought",
+        "dread",
+        "doomscrolling",
+        "tight chest",
+        None,
+        None,
+        None,
+    )
+    assert occ_by_id[second_occ_id] == (
+        second_occ_id,
+        pattern_id,
+        entry_id,
+        "2026-05-01",
+        "second thought",
+        "unease",
+        "avoidance",
+        "heavy shoulders",
+        5,
+        "Sunday night",
+        "before sleep",
+    )
 
 
 def test_log_occurrence_counts_all_concurrent_calls(pg_uri: str) -> None:
@@ -343,7 +466,7 @@ def test_log_occurrence_counts_all_concurrent_calls(pg_uri: str) -> None:
     with ThreadPoolExecutor(max_workers=workers) as pool:
         occ_ids = list(pool.map(log_one, range(workers)))
 
-    patterns, occurrences = _counts_for_user(pg_uri, user_id)
+    patterns, occurrences = _rows_for_user(pg_uri, user_id)
     assert len(set(occ_ids)) == workers
     assert len(patterns) == 1
     assert patterns[0][2] == workers
