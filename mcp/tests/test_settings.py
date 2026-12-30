@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-import importlib
-
 import pytest
+
+from settings import Settings
 
 
 def test_mcp_allowed_hosts_accepts_single_value(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_ALLOWED_HOSTS", "only.example.com")
-    import settings as settings_module
 
-    importlib.reload(settings_module)
-    assert settings_module.settings.mcp_allowed_hosts == "only.example.com"
+    loaded = Settings(_env_file=None)
+
+    assert loaded.mcp_allowed_hosts == "only.example.com"
 
 
 def test_mcp_allowed_hosts_default_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MCP_ALLOWED_HOSTS", raising=False)
-    import settings as settings_module
 
-    importlib.reload(settings_module)
-    assert settings_module.settings.mcp_allowed_hosts == ""
+    loaded = Settings(_env_file=None)
+
+    assert loaded.mcp_allowed_hosts == ""
 
 
 @pytest.mark.parametrize(
@@ -36,10 +36,10 @@ def test_oauth_settings_round_trip(
     monkeypatch: pytest.MonkeyPatch, env_var: str, field: str
 ) -> None:
     monkeypatch.setenv(env_var, f"value-for-{field}")
-    import settings as settings_module
 
-    importlib.reload(settings_module)
-    assert getattr(settings_module.settings, field) == f"value-for-{field}"
+    loaded = Settings(_env_file=None)
+
+    assert getattr(loaded, field) == f"value-for-{field}"
 
 
 @pytest.mark.parametrize(
@@ -54,7 +54,7 @@ def test_oauth_settings_default_empty(monkeypatch: pytest.MonkeyPatch, field: st
         "SUPABASE_JWT_SECRET",
     ):
         monkeypatch.delenv(env_var, raising=False)
-    import settings as settings_module
 
-    importlib.reload(settings_module)
-    assert getattr(settings_module.settings, field) == ""
+    loaded = Settings(_env_file=None)
+
+    assert getattr(loaded, field) == ""

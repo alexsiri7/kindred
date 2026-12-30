@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, datetime
+from typing import Any
 
 import httpx
 import jwt
@@ -283,3 +284,69 @@ def test_revoke_connector_token_returns_none_when_no_row_matched(
         )
         is None
     )
+
+
+def test_delete_entry_only_targets_the_owners_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=[])
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(db, "_http", lambda: client)
+
+    db.delete_entry(USER_ID, "jwt", "entry-1")
+
+    for request in requests:
+        assert request.method == "DELETE"
+        assert request.url.params["user_id"] == f"eq.{USER_ID}"
+    [entry_delete] = [r for r in requests if r.url.path == "/rest/v1/entries"]
+    assert entry_delete.url.params["id"] == "eq.entry-1"
+
+
+PID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+
+@pytest.mark.parametrize(
+    ("function", "args", "expected"),
+    [
+        ("get_entry_by_id", ("e1",), {"id": "eq.e1", "limit": "1"}),
+        (
+            "get_entry_by_date",
+            ("2026-05-01",),
+            {"date": "eq.2026-05-01", "order": "created_at.desc", "limit": "1"},
+        ),
+        ("list_recent_entries", (3,), {"order": "date.desc", "limit": "3"}),
+        ("update_entry", ("e1", {"mood": "calm"}), {"id": "eq.e1"}),
+        (
+            "list_patterns",
+            ("2026-05-01",),
+            {"last_seen_at": "gte.2026-05-01", "order": "last_seen_at.desc"},
+        ),
+        ("get_pattern", (PID,), {"id": f"eq.{PID}", "limit": "1"}),
+        (
+            "list_occurrences",
+            ("p1", "2026-05-01"),
+            {"pattern_id": "eq.p1", "date": "gte.2026-05-01", "order": "date.desc"},
+        ),
+        (
+            "list_occurrences_for_entry",
+            ("e1",),
+            {"entry_id": "eq.e1", "order": "created_at.desc"},
+        ),
+    ],
+)
+def test_queries_are_scoped_to_the_user(
+    monkeypatch: pytest.MonkeyPatch,
+    function: str,
+    args: tuple[Any, ...],
+    expected: dict[str, str],
+) -> None:
+    requests = _record_requests(monkeypatch, httpx.Response(200, json=[]))
+
+    getattr(db, function)(USER_ID, "jwt", *args)
+
+    [request] = requests
+    wanted = {"user_id": f"eq.{USER_ID}", **expected}
+    assert {name: request.url.params.get(name) for name in wanted} == wanted

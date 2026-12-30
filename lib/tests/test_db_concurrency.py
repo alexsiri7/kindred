@@ -34,17 +34,24 @@ def test_user_client_never_mixes_up_tokens_under_concurrency(
     _supabase_jwt_secret: None,
 ) -> None:
     mismatches: list[str] = []
+    errors: list[Exception] = []
+    completed: list[int] = []
     original_interval = sys.getswitchinterval()
     sys.setswitchinterval(1e-6)
 
     def worker(thread_idx: int) -> None:
         expected = f"Bearer tok{thread_idx}"
-        for _ in range(ITERATIONS):
-            client = db.user_client(f"u{thread_idx}", f"tok{thread_idx}")
-            request = client.table("entries").select("*").request
-            actual = request.headers.get("Authorization")
-            if actual != expected:
-                mismatches.append(f"thread {thread_idx} saw {actual!r}")
+        try:
+            for _ in range(ITERATIONS):
+                client = db.user_client(f"u{thread_idx}", f"tok{thread_idx}")
+                request = client.table("entries").select("*").request
+                actual = request.headers.get("Authorization")
+                if actual != expected:
+                    mismatches.append(f"thread {thread_idx} saw {actual!r}")
+        except Exception as exc:
+            errors.append(exc)
+        else:
+            completed.append(thread_idx)
 
     try:
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(THREADS)]
@@ -55,4 +62,6 @@ def test_user_client_never_mixes_up_tokens_under_concurrency(
     finally:
         sys.setswitchinterval(original_interval)
 
+    assert errors == []
+    assert sorted(completed) == list(range(THREADS))
     assert mismatches == []

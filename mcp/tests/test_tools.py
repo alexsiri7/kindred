@@ -124,6 +124,39 @@ async def test_search_entries_embeds_then_matches(monkeypatch: pytest.MonkeyPatc
     assert rows[0]["entry_id"] == ENTRY_ID
 
 
+@pytest.mark.parametrize("locator", [{"id": ENTRY_ID}, {"date": "2026-05-01"}])
+async def test_update_entry_maps_arguments(
+    monkeypatch: pytest.MonkeyPatch, locator: dict[str, str]
+) -> None:
+    updates: list[tuple[Any, ...]] = []
+    embedding_updates: list[tuple[Any, ...]] = []
+    transcript = [{"role": "user", "content": "hi"}]
+
+    def fake_get_entry_by_date(
+        user_id: str, jwt_token: str | None, date: str
+    ) -> dict[str, Any]:
+        assert (user_id, date) == (USER_ID, "2026-05-01")
+        return {"id": ENTRY_ID}
+
+    def fake_update_entry(*args: Any) -> dict[str, Any]:
+        updates.append(args)
+        return {"id": ENTRY_ID}
+
+    monkeypatch.setattr(db, "get_entry_by_date", fake_get_entry_by_date)
+    monkeypatch.setattr(db, "transcript_enabled", lambda *a: True)
+    monkeypatch.setattr(db, "update_entry", fake_update_entry)
+    monkeypatch.setattr(db, "update_embedding", lambda *a: embedding_updates.append(a))
+    monkeypatch.setattr(embeddings, "embed", lambda _text: [0.1])
+
+    await entry_tools.update_entry(
+        **locator, summary="new", mood="calm", transcript=transcript
+    )
+
+    patch = {"summary": "new", "mood": "calm", "transcript": transcript}
+    assert updates == [(USER_ID, None, ENTRY_ID, patch)]
+    assert embedding_updates == [(USER_ID, None, ENTRY_ID, [0.1], "new")]
+
+
 # ---------------------------------------------------------------------------
 # patterns
 # ---------------------------------------------------------------------------

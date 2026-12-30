@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from lib import db, embeddings
-from lib.errors import InvalidInputError
+from lib.errors import InvalidInputError, NotFoundError
 from lib.services import entries as entries_service
 
 USER_ID = "00000000-1111-2222-3333-444444444444"
@@ -398,3 +398,16 @@ def test_get_entry_with_occurrences_raises_when_missing(
     monkeypatch.setattr(db, "get_entry_by_id", lambda *a, **k: None)
     with pytest.raises(LookupError):
         entries_service.get_entry_with_occurrences(USER_ID, None, ENTRY_ID)
+
+
+def test_delete_entry_raises_and_deletes_nothing_when_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deleted: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(db, "get_entry_by_id", lambda *a: None)
+    monkeypatch.setattr(db, "delete_entry", lambda *a: deleted.append(a))
+
+    with pytest.raises(NotFoundError, match="entry not found"):
+        entries_service.delete_entry(USER_ID, None, ENTRY_ID)
+
+    assert deleted == []
