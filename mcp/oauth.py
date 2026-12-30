@@ -17,25 +17,33 @@ instance is constructed (avoids circular imports).
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import logging
-import re
 import secrets
-import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import unquote_plus, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
 from mcp.server.fastmcp import FastMCP
+from starlette.datastructures import FormData
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 from auth import JWT_AUDIENCE
+from oauth_rules import (
+    OAuthRuleError,
+    RefusalReason,
+    build_client_registration,
+    check_client_credentials,
+    is_valid_redirect_uri,
+    legacy_successor,
+    login_root,
+    parse_client_credentials,
+    validate_authorization_request,
+    validate_code_redemption,
+)
 from oauth_state import (
     Entry,
     auth_codes,
@@ -62,7 +70,6 @@ AUTH_CODE_TTL_SECONDS = 60 * 10  # 10 minutes
 SESSION_TTL_SECONDS = 60 * 10  # 10 minutes
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
-MAX_CLIENT_NAME_LENGTH = 100
 # Longest chain of key-derived tokens the previous version could issue (#185).
 LEGACY_CHAIN_LENGTH = 750
 
@@ -127,74 +134,95 @@ def _create_jwt(user_id: str) -> str:
     return jwt.encode(payload, settings.secret_key, algorithm="HS256")
 
 
-_CONFIDENTIAL_AUTH_METHODS = frozenset({"client_secret_post", "client_secret_basic"})
+_BASIC_AUTH_HEADERS = {"WWW-Authenticate": 'Basic realm="oauth"'}
+
+_HTTP_REFUSALS: dict[RefusalReason, tuple[int, str, dict[str, str] | None]] = {
+    RefusalReason.UNSUPPORTED_RESPONSE_TYPE: (400, "Only response_type=code is supported", None),
+    RefusalReason.UNSUPPORTED_CODE_CHALLENGE_METHOD: (
+        400,
+        "Only code_challenge_method=S256 is supported",
+        None,
+    ),
+    RefusalReason.MISSING_REDIRECT_URI: (400, "redirect_uri is required", None),
+    RefusalReason.MISSING_CODE_CHALLENGE: (
+        400,
+        "code_challenge is required (PKCE required)",
+        None,
+    ),
+    RefusalReason.UNKNOWN_AUTHORIZE_CLIENT: (
+        400,
+        "Unknown client_id — register first via POST /oauth/register",
+        None,
+    ),
+    RefusalReason.UNREGISTERED_REDIRECT_URI: (
+        400,
+        "redirect_uri not registered for this client",
+        None,
+    ),
+    RefusalReason.MALFORMED_BASIC_AUTH: (
+        401,
+        "Malformed Basic authorization header",
+        _BASIC_AUTH_HEADERS,
+    ),
+    RefusalReason.UNKNOWN_CLIENT: (401, "Unknown client", _BASIC_AUTH_HEADERS),
+    RefusalReason.CLIENT_MISMATCH: (400, "Grant was not issued to this client", None),
+    RefusalReason.CLIENT_AUTH_REQUIRED: (
+        401,
+        "Client authentication required",
+        _BASIC_AUTH_HEADERS,
+    ),
+    RefusalReason.CLIENT_AUTH_FAILED: (401, "Client authentication failed", _BASIC_AUTH_HEADERS),
+    RefusalReason.REDIRECT_URI_MISMATCH: (400, "redirect_uri mismatch", None),
+    RefusalReason.MISSING_CODE_VERIFIER: (400, "code_verifier is required", None),
+    RefusalReason.PKCE_VERIFICATION_FAILED: (400, "PKCE verification failed", None),
+}
+
+_OAUTH_JSON_REFUSALS: dict[RefusalReason, tuple[int, str, str]] = {
+    RefusalReason.INVALID_REDIRECT_URI: (
+        400,
+        "invalid_redirect_uri",
+        "redirect_uris must be a non-empty list of https:// or loopback http:// URIs",
+    ),
+}
 
 
-def _invalid_client(detail: str) -> HTTPException:
-    return HTTPException(
-        status_code=401,
-        detail=detail,
-        headers={"WWW-Authenticate": 'Basic realm="oauth"'},
+def _to_http_exception(exc: OAuthRuleError) -> HTTPException:
+    status, detail, headers = _HTTP_REFUSALS[exc.reason]
+    return HTTPException(status_code=status, detail=detail, headers=headers)
+
+
+def _to_oauth_error_response(exc: OAuthRuleError) -> JSONResponse:
+    status, error, description = _OAUTH_JSON_REFUSALS[exc.reason]
+    return JSONResponse(
+        {"error": error, "error_description": description},
+        status_code=status,
     )
 
 
-def _client_credentials(request: Request, form: Any) -> tuple[str, str]:
-    """Extract (client_id, client_secret) from HTTP Basic auth or the form body.
-
-    RFC 6749 §2.3.1: Basic credentials are form-urlencoded before base64.
-    Empty strings mean "not supplied".
-    """
-    header = request.headers.get("authorization", "")
-    if header[:6].lower() == "basic ":
-        try:
-            decoded = base64.b64decode(header[6:].strip(), validate=True).decode("utf-8")
-        except Exception as exc:
-            raise _invalid_client("Malformed Basic authorization header") from exc
-        basic_id, sep, basic_secret = decoded.partition(":")
-        if not sep:
-            raise _invalid_client("Malformed Basic authorization header")
-        return unquote_plus(basic_id), unquote_plus(basic_secret)
-    return str(form.get("client_id", "") or ""), str(form.get("client_secret", "") or "")
-
-
-def _authenticate_client(request: Request, form: Any, bound_client_id: str) -> None:
-    """Authenticate the client redeeming an authorization code or refresh token.
-
-    ``bound_client_id`` is the client the code or token was issued to
-    (OAuth 2.1 §4.1.3, §4.3.1).
-
-    - That client must still be registered.
-    - Confidential clients (client_secret_post / client_secret_basic) must
-      present their client_id and client_secret.
-    - Public clients (token_endpoint_auth_method="none") cannot authenticate;
-      the grant is protected by PKCE or refresh-token rotation. If they send a
-      client_id it must match the bound client.
-    """
-    presented_id, presented_secret = _client_credentials(request, form)
-    client = registered_clients.get(bound_client_id)
-    if not client:
-        raise _invalid_client("Unknown client")
-    if presented_id and not secrets.compare_digest(presented_id, bound_client_id):
-        raise HTTPException(status_code=400, detail="Grant was not issued to this client")
-
-    method = client.get("token_endpoint_auth_method", "client_secret_post")
-    if method not in _CONFIDENTIAL_AUTH_METHODS:
-        if not presented_id:
-            logger.info(
-                "MCP OAuth: token request for public client %s without client_id",
-                bound_client_id,
-            )
-        return
-
-    expected_hash = str(client.get("client_secret") or "")
-    if not presented_id or not presented_secret or not expected_hash:
-        raise _invalid_client("Client authentication required")
-    if not secrets.compare_digest(hash_credential(presented_secret), expected_hash):
-        raise _invalid_client("Client authentication failed")
+def _authenticate_client(request: Request, form: FormData, bound_client_id: str) -> None:
+    try:
+        presented_id, presented_secret = parse_client_credentials(
+            request.headers.get("authorization", ""),
+            str(form.get("client_id", "") or ""),
+            str(form.get("client_secret", "") or ""),
+        )
+        check_client_credentials(
+            registered_clients.get(bound_client_id),
+            bound_client_id=bound_client_id,
+            presented_id=presented_id,
+            presented_secret=presented_secret,
+        )
+    except OAuthRuleError as exc:
+        raise _to_http_exception(exc) from exc
+    if not presented_id:
+        logger.info(
+            "MCP OAuth: token request for public client %s without client_id",
+            bound_client_id,
+        )
 
 
 def _authenticate_and_consume(
-    request: Request, form: Any, store: dict[str, Entry], key: str, not_found: str
+    request: Request, form: FormData, store: dict[str, Entry], key: str, not_found: str
 ) -> Entry:
     """Authenticate the client bound to ``store[key]``, then consume the entry.
 
@@ -211,84 +239,19 @@ def _authenticate_and_consume(
     return entry
 
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-
-def _is_valid_redirect_uri(uri: object) -> bool:
-    """https:// with a host, or http:// to a loopback host. No fragments.
-
-    Blocks javascript:/data:/vbscript:/file: and every other scheme, so the
-    web-app relay can never be made to navigate to script (SEC-004), and
-    blocks non-loopback http:// so a token can't be handed to a plaintext
-    endpoint (SEC-003).
-    """
-    if not isinstance(uri, str) or not uri or len(uri) > 2048:
-        return False
-    try:
-        parts = urlsplit(uri)
-    except ValueError:
-        return False
-    if parts.fragment or any(c in uri for c in "\r\n\t "):
-        return False
-    if parts.scheme == "https":
-        return bool(parts.hostname)
-    return parts.scheme == "http" and (parts.hostname or "") in _LOOPBACK_HOSTS
-
-
-def _clean_client_name(name: object) -> str:
-    """A client-supplied name as one bounded line of printable text.
-
-    The name reaches the logs and the consent screen, so line breaks, control
-    characters and bidi overrides become spaces. A non-string counts as unnamed.
-    """
-    if not isinstance(name, str):
-        return ""
-    printable = "".join(c if c.isprintable() else " " for c in name)
-    return " ".join(printable.split())[:MAX_CLIENT_NAME_LENGTH]
-
-
-def _pkce_s256(verifier: str) -> str:
-    """Compute ``BASE64URL(SHA256(verifier))`` with no padding (RFC 7636 §4.6)."""
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-
-
-def _login_root(token: str) -> str:
-    """The first refresh token of the login ``token`` belongs to.
-
-    Later tokens are ``<first token>~<random>``; no first token contains a ``~``.
-    ``upsert_oauth_refresh_token`` in migration 015 splits tokens the same way.
-    """
-    return token.split("~", 1)[0]
-
-
-def _legacy_successor(token: str) -> str:
-    """The token the previous version replaced ``token`` with (#185).
-
-    Only needed to trace tokens it rotated. Delete, with its caller's loop, once
-    this version has been deployed for ``REFRESH_TOKEN_TTL_SECONDS``.
-    """
-    match = re.match(r"([0-9]{1,4})\.", token)
-    count = int(match[1]) if match else 0
-    digest = hmac.digest(
-        settings.secret_key.encode(), b"refresh-token-successor:" + token.encode(), "sha256"
-    )
-    return f"{count + 1}.{base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')}"
-
-
 def _live_key_of_login(token: str) -> str | None:
     """Key of the live refresh token of the login that ``token`` belongs to."""
     live = {entry.get("family_id"): key for key, entry in refresh_tokens.items()}
-    family_id = hash_credential(_login_root(token))
+    family_id = hash_credential(login_root(token))
     for _ in range(LEGACY_CHAIN_LENGTH):
         if family_id in live:
             return live[family_id]
-        token = _legacy_successor(token)
+        token = legacy_successor(token, settings.secret_key)
         family_id = hash_credential(token)
     return live.get(family_id)
 
 
-def _revoke_if_reused(request: Request, form: Any, token: str) -> None:
+def _revoke_if_reused(request: Request, form: FormData, token: str) -> None:
     """Revoke the live refresh token of the login ``token`` belongs to, if any.
 
     ``token`` is not live, so it was already rotated and may be stolen, and which
@@ -330,7 +293,7 @@ def _issue_token_response(
         "scope": scope,
         "expires_at": now + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS),
         "access_token_issued_at": now,
-        "family_id": hash_credential(_login_root(refresh_token)),
+        "family_id": hash_credential(login_root(refresh_token)),
     }
     cleanup_and_store(refresh_tokens, hash_credential(refresh_token), entry)
     save_refresh_token(refresh_token, entry)
@@ -381,6 +344,71 @@ async def _verify_supabase_token(access_token: str) -> dict[str, Any] | None:
         )
         return None
     return payload
+
+
+def _grant_refresh_token(request: Request, form: FormData) -> JSONResponse:
+    """Exchange a valid refresh token for a fresh access token and rotated refresh token."""
+    refresh_token = str(form.get("refresh_token", ""))
+    if not refresh_token:
+        raise HTTPException(status_code=400, detail="refresh_token is required")
+    key = hash_credential(refresh_token)
+    if not cleanup_and_get(refresh_tokens, key):
+        _revoke_if_reused(request, form, refresh_token)
+    session = _authenticate_and_consume(
+        request,
+        form,
+        refresh_tokens,
+        key,
+        "Invalid or expired refresh_token",
+    )
+    try:
+        persisted = delete_refresh_token(refresh_token)
+    except StoreUnavailableError as exc:
+        cleanup_and_store(refresh_tokens, key, session)
+        raise HTTPException(
+            status_code=503, detail="Token store unavailable, try again"
+        ) from exc
+    if not persisted:
+        raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
+    return _issue_token_response(
+        session["user_id"],
+        session.get("email"),
+        session["client_id"],
+        session.get("scope", "mcp"),
+        f"{login_root(refresh_token)}~{secrets.token_urlsafe(32)}",
+    )
+
+
+def _grant_authorization_code(request: Request, form: FormData) -> JSONResponse:
+    """Exchange an authorization code and PKCE verifier for access and refresh tokens."""
+    code = str(form.get("code", ""))
+    redirect_uri = str(form.get("redirect_uri", ""))
+    code_verifier = str(form.get("code_verifier", ""))
+
+    session = _authenticate_and_consume(
+        request, form, auth_codes, code, "Invalid or expired authorization code"
+    )
+    try:
+        validate_code_redemption(
+            session,
+            redirect_uri=redirect_uri,
+            code_verifier=code_verifier,
+        )
+    except OAuthRuleError as exc:
+        raise _to_http_exception(exc) from exc
+
+    client_id = session["client_id"]
+    response = _issue_token_response(
+        session["user_id"],
+        session.get("email"),
+        client_id,
+        session.get("scope", "mcp"),
+        secrets.token_urlsafe(32),
+    )
+    # The table may have pruned this client while it had no refresh token.
+    # Saved after the token, whose row keeps this save from pruning it again.
+    save_registered_client(client_id, registered_clients[client_id])
+    return response
 
 
 def register_routes(mcp_obj: FastMCP) -> None:
@@ -442,58 +470,19 @@ def register_routes(mcp_obj: FastMCP) -> None:
         if not isinstance(body, dict):
             body = {}
 
-        redirect_uris = body.get("redirect_uris")
-        if (
-            not isinstance(redirect_uris, list)
-            or not redirect_uris
-            or len(redirect_uris) > 10
-            or not all(_is_valid_redirect_uri(u) for u in redirect_uris)
-        ):
-            return JSONResponse(
-                {
-                    "error": "invalid_redirect_uri",
-                    "error_description": (
-                        "redirect_uris must be a non-empty list of https:// or "
-                        "loopback http:// URIs"
-                    ),
-                },
-                status_code=400,
-            )
+        try:
+            registration = build_client_registration(body)
+        except OAuthRuleError as exc:
+            return _to_oauth_error_response(exc)
 
-        client_id = uuid.uuid4().hex
-        client_secret = secrets.token_urlsafe(32)
-        client = {
-            "client_id": client_id,
-            "client_secret": hash_credential(client_secret),
-            "redirect_uris": redirect_uris,
-            "client_name": _clean_client_name(body.get("client_name")),
-            "grant_types": body.get("grant_types", ["authorization_code"]),
-            "response_types": body.get("response_types", ["code"]),
-            "token_endpoint_auth_method": body.get(
-                "token_endpoint_auth_method", "client_secret_post"
-            ),
-            "scope": body.get("scope", "mcp"),
-        }
-        cleanup_and_store(registered_clients, client_id, client)
-        save_registered_client(client_id, client)
+        cleanup_and_store(registered_clients, registration.client_id, registration.record)
+        save_registered_client(registration.client_id, registration.record)
         logger.info(
             "MCP OAuth: registered client %s (%s)",
-            client_id,
-            client["client_name"],
+            registration.client_id,
+            registration.record["client_name"],
         )
-        return JSONResponse(
-            {
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "redirect_uris": client["redirect_uris"],
-                "client_name": client["client_name"],
-                "grant_types": client["grant_types"],
-                "response_types": client["response_types"],
-                "token_endpoint_auth_method": client["token_endpoint_auth_method"],
-                "scope": client["scope"],
-            },
-            status_code=201,
-        )
+        return JSONResponse(registration.response_body(), status_code=201)
 
     # -----------------------------------------------------------------------
     # Authorization endpoint — redirects to web-app OAuth relay
@@ -511,31 +500,16 @@ def register_routes(mcp_obj: FastMCP) -> None:
         scope = qp.get("scope", "mcp")
         response_type = qp.get("response_type", "code")
 
-        if response_type != "code":
-            raise HTTPException(status_code=400, detail="Only response_type=code is supported")
-        if code_challenge_method != "S256":
-            raise HTTPException(
-                status_code=400,
-                detail="Only code_challenge_method=S256 is supported",
+        try:
+            validate_authorization_request(
+                response_type=response_type,
+                code_challenge_method=code_challenge_method,
+                redirect_uri=redirect_uri,
+                code_challenge=code_challenge,
+                client=registered_clients.get(client_id),
             )
-        if not redirect_uri:
-            raise HTTPException(status_code=400, detail="redirect_uri is required")
-        if not code_challenge:
-            raise HTTPException(
-                status_code=400, detail="code_challenge is required (PKCE required)"
-            )
-        registered = registered_clients.get(client_id)
-        if not registered:
-            raise HTTPException(
-                status_code=400,
-                detail="Unknown client_id — register first via POST /oauth/register",
-            )
-        if redirect_uri not in registered.get(
-            "redirect_uris", []
-        ) or not _is_valid_redirect_uri(redirect_uri):
-            raise HTTPException(
-                status_code=400, detail="redirect_uri not registered for this client"
-            )
+        except OAuthRuleError as exc:
+            raise _to_http_exception(exc) from exc
 
         flow_key = secrets.token_urlsafe(32)
         cleanup_and_store(
@@ -636,7 +610,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
         )
 
         target = session["redirect_uri"]
-        if not _is_valid_redirect_uri(target):
+        if not is_valid_redirect_uri(target):
             # Belt-and-braces: a client already persisted with a bad
             # redirect_uri before this validation existed must not reach the
             # browser-side navigation sink in McpAuth.tsx (SEC-004).
@@ -664,66 +638,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
 
         form = await request.form()
         grant_type = str(form.get("grant_type", ""))
-
         if grant_type == "refresh_token":
-            refresh_token = str(form.get("refresh_token", ""))
-            if not refresh_token:
-                raise HTTPException(status_code=400, detail="refresh_token is required")
-            key = hash_credential(refresh_token)
-            if not cleanup_and_get(refresh_tokens, key):
-                _revoke_if_reused(request, form, refresh_token)
-            session = _authenticate_and_consume(
-                request,
-                form,
-                refresh_tokens,
-                key,
-                "Invalid or expired refresh_token",
-            )
-            try:
-                persisted = delete_refresh_token(refresh_token)
-            except StoreUnavailableError as exc:
-                cleanup_and_store(refresh_tokens, key, session)
-                raise HTTPException(
-                    status_code=503, detail="Token store unavailable, try again"
-                ) from exc
-            if not persisted:
-                raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
-            return _issue_token_response(
-                session["user_id"],
-                session.get("email"),
-                session["client_id"],
-                session.get("scope", "mcp"),
-                f"{_login_root(refresh_token)}~{secrets.token_urlsafe(32)}",
-            )
-
-        if grant_type != "authorization_code":
-            raise HTTPException(status_code=400, detail="Unsupported grant_type")
-
-        code = str(form.get("code", ""))
-        redirect_uri = str(form.get("redirect_uri", ""))
-        code_verifier = str(form.get("code_verifier", ""))
-
-        session = _authenticate_and_consume(
-            request, form, auth_codes, code, "Invalid or expired authorization code"
-        )
-        if redirect_uri != session["redirect_uri"]:
-            raise HTTPException(status_code=400, detail="redirect_uri mismatch")
-
-        if session.get("code_challenge_method") == "S256":
-            if not code_verifier:
-                raise HTTPException(status_code=400, detail="code_verifier is required")
-            if _pkce_s256(code_verifier) != session["code_challenge"]:
-                raise HTTPException(status_code=400, detail="PKCE verification failed")
-
-        client_id = session["client_id"]
-        response = _issue_token_response(
-            session["user_id"],
-            session.get("email"),
-            client_id,
-            session.get("scope", "mcp"),
-            secrets.token_urlsafe(32),
-        )
-        # The table may have pruned this client while it had no refresh token.
-        # Saved after the token, whose row keeps this save from pruning it again.
-        save_registered_client(client_id, registered_clients[client_id])
-        return response
+            return _grant_refresh_token(request, form)
+        if grant_type == "authorization_code":
+            return _grant_authorization_code(request, form)
+        raise HTTPException(status_code=400, detail="Unsupported grant_type")
