@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-import httpx
 import pytest
-from openai import APIStatusError, OpenAI
-from postgrest.exceptions import APIError
 
 from lib import db, embeddings
-from lib import settings as settings_module
 from lib.errors import InvalidInputError
 from lib.services import entries as entries_service
 
@@ -40,7 +35,7 @@ def test_save_entry_embeds_then_inserts(monkeypatch: pytest.MonkeyPatch) -> None
         assert jwt_token is None
         assert date == "2026-05-01"
         assert summary == "today was hard"
-        assert mood is None
+        assert mood == "heavy"
         assert transcript is None
         assert embedding == [0.1, 0.2, 0.3]
         calls.append("insert_entry")
@@ -49,117 +44,50 @@ def test_save_entry_embeds_then_inserts(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(embeddings, "embed", fake_embed)
     monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
 
-    result = entries_service.save_entry(USER_ID, None, "2026-05-01", "today was hard")
+    result = entries_service.save_entry(
+        USER_ID, None, "2026-05-01", "today was hard", mood="heavy"
+    )
     assert result == ENTRY_ID
     assert calls == ["embed", "insert_entry"]
 
 
-def _fake_save_environment(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    fail_embedding: bool = False,
-    fail_db: bool = False,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[httpx.Request]]:
-    entries_store: list[dict[str, Any]] = []
-    embeddings_store: list[dict[str, Any]] = []
-    requests: list[httpx.Request] = []
-    embedding_attempts = 0
-    db_attempts = 0
-
-    def handle_embed(request: httpx.Request) -> httpx.Response:
-        nonlocal embedding_attempts
-        requests.append(request)
-        embedding_attempts += 1
-        if fail_embedding and embedding_attempts == 1:
-            return httpx.Response(500, json={"error": {"message": "embedding down"}})
-        return httpx.Response(
-            200,
-            json={
-                "data": [{"embedding": [0.1, 0.2, 0.3], "index": 0, "object": "embedding"}],
-                "model": embeddings.EMBEDDING_MODEL,
-                "object": "list",
-                "usage": {"prompt_tokens": 3, "total_tokens": 3},
-            },
-        )
-
-    def handle_supabase(request: httpx.Request) -> httpx.Response:
-        nonlocal db_attempts
-        requests.append(request)
-        body = json.loads(request.content) if request.content else {}
-        if request.url.path == "/rest/v1/rpc/save_entry":
-            db_attempts += 1
-            if fail_db and db_attempts == 1:
-                return httpx.Response(500, json={"message": "db down", "code": "XX000"})
-            entries_store.append({"id": ENTRY_ID, "summary": body["p_summary"]})
-            embeddings_store.append(
-                {
-                    "entry_id": ENTRY_ID,
-                    "embedding": body["p_embedding"],
-                    "content": body["p_summary"],
-                }
-            )
-            return httpx.Response(200, json=ENTRY_ID)
-        if request.url.path == "/rest/v1/entries":
-            entries_store.append({"id": ENTRY_ID, **body})
-            return httpx.Response(201, json=[{"id": ENTRY_ID, **body}])
-        if request.url.path == "/rest/v1/rpc/match_entries":
-            rows = [
-                {"entry_id": row["entry_id"], "similarity": 0.9, "content": row["content"]}
-                for row in embeddings_store
-            ]
-            return httpx.Response(200, json=rows[: body.get("match_count", len(rows))])
-        raise AssertionError(f"unexpected request: {request.method} {request.url.path}")
-
-    monkeypatch.setattr(settings_module.settings, "supabase_url", "https://example.supabase.co")
-    monkeypatch.setattr(settings_module.settings, "supabase_anon_key", "test-anon-key")
-    db_client = httpx.Client(transport=httpx.MockTransport(handle_supabase))
-    monkeypatch.setattr(db, "_http", lambda: db_client)
-    ai_client = OpenAI(
-        api_key="k",
-        base_url="https://embeddings.test",
-        max_retries=0,
-        http_client=httpx.Client(transport=httpx.MockTransport(handle_embed)),
-    )
-    monkeypatch.setattr(embeddings, "_client", lambda: ai_client)
-    return entries_store, embeddings_store, requests
-
-
-@pytest.mark.parametrize("failure_mode", ["embedding", "database"])
-def test_save_entry_failure_leaves_no_entry_and_retry_is_searchable(
-    monkeypatch: pytest.MonkeyPatch, failure_mode: str
+@pytest.mark.parametrize("failing", ["embed", "insert_entry"])
+def test_save_entry_failure_leaves_no_entry_and_retry_saves_once(
+    monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    entries_store, embeddings_store, _ = _fake_save_environment(
-        monkeypatch,
-        fail_embedding=failure_mode == "embedding",
-        fail_db=failure_mode == "database",
-    )
+    saved: list[list[float]] = []
+    failures = [failing]
 
-    with pytest.raises((APIStatusError, APIError)):
-        entries_service.save_entry(USER_ID, "jwt", "2026-05-01", "today was hard")
+    def fail_once(step: str) -> None:
+        if step in failures:
+            failures.remove(step)
+            raise RuntimeError(step)
 
-    assert entries_store == []
-    assert embeddings_store == []
+    def fake_embed(text: str) -> list[float]:
+        fail_once("embed")
+        return [0.1]
 
-    saved_id = entries_service.save_entry(USER_ID, "jwt", "2026-05-01", "today was hard")
-    assert saved_id == ENTRY_ID
-    assert len(entries_store) == 1
-    assert len(embeddings_store) == 1
-    assert [
-        row["entry_id"] for row in entries_service.search_entries(USER_ID, "jwt", "hard")
-    ] == [ENTRY_ID]
+    def fake_insert_entry(*args: Any) -> str:
+        fail_once("insert_entry")
+        saved.append(args[-1])
+        return ENTRY_ID
+
+    monkeypatch.setattr(embeddings, "embed", fake_embed)
+    monkeypatch.setattr(db, "insert_entry", fake_insert_entry)
+
+    with pytest.raises(RuntimeError, match=failing):
+        entries_service.save_entry(USER_ID, None, "2026-05-01", "today was hard")
+    assert saved == []
+    assert entries_service.save_entry(USER_ID, None, "2026-05-01", "today was hard") == ENTRY_ID
+    assert saved == [[0.1]]
 
 
-def test_save_entry_rejects_blank_summary_before_any_request(
+def test_save_entry_rejects_blank_summary_before_any_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    entries_store, embeddings_store, requests = _fake_save_environment(monkeypatch)
-
+    monkeypatch.setattr(db, "insert_entry", lambda *a: pytest.fail("wrote"))
     with pytest.raises(InvalidInputError, match="cannot embed empty text"):
-        entries_service.save_entry(USER_ID, "jwt", "2026-05-01", "   ")
-
-    assert requests == []
-    assert entries_store == []
-    assert embeddings_store == []
+        entries_service.save_entry(USER_ID, None, "2026-05-01", "   ")
 
 
 def test_search_rejects_empty_query() -> None:

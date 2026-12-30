@@ -196,14 +196,15 @@ def test_insert_entry_saves_entry_and_embedding_via_rpc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     entry_id = "55555555-6666-7777-8888-999999999999"
+    transcript = [{"role": "user", "content": "hi"}]
     requests = _record_requests(monkeypatch, httpx.Response(200, json=entry_id))
     out = db.insert_entry(
         USER_ID,
         "jwt",
         "2026-05-01",
         "today was hard",
-        None,
-        None,
+        "heavy",
+        transcript,
         [0.1, 0.2],
     )
     assert out == entry_id
@@ -212,8 +213,8 @@ def test_insert_entry_saves_entry_and_embedding_via_rpc(
     assert json.loads(request.content) == {
         "p_date": "2026-05-01",
         "p_summary": "today was hard",
-        "p_mood": None,
-        "p_transcript": None,
+        "p_mood": "heavy",
+        "p_transcript": transcript,
         "p_embedding": [0.1, 0.2],
     }
 
