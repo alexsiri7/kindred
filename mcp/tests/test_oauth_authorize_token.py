@@ -19,7 +19,7 @@ import oauth
 import oauth_state
 import settings as settings_module
 from auth import resolve_user_id_from_jwt
-from main import app
+from main import app, build_app
 from oauth_state import hash_credential
 from services.oauth_store import (
     StoreUnavailableError,
@@ -766,6 +766,72 @@ async def test_stored_values_are_not_credentials(client: httpx.AsyncClient) -> N
     assert (await _refresh(client, RAW_REFRESH, stored_secret)).status_code == 401
     # Neither attempt consumed the token.
     assert (await _refresh(client, RAW_REFRESH, CONF_SECRET)).status_code == 200
+
+
+async def test_hydrated_session_with_expired_access_token_gets_new_jwt() -> None:
+    now = datetime.now(UTC)
+    token_row = {
+        "token": hash_credential(RAW_REFRESH),
+        "family_id": None,
+        "user_id": USER_ID,
+        "email": None,
+        "client_id": CONF_CLIENT_ID,
+        "scope": "mcp",
+        "expires_at": (now + timedelta(days=1)).isoformat(),
+        "access_token_issued_at": (
+            now - timedelta(seconds=oauth.JWT_EXPIRY_SECONDS + 3600)
+        ).isoformat(),
+    }
+    client_row = {
+        "client_id": CONF_CLIENT_ID,
+        "client_secret": hash_credential(CONF_SECRET),
+        "redirect_uris": ["https://app/cb"],
+        "token_endpoint_auth_method": "client_secret_post",
+        "created_at": now.isoformat(),
+    }
+
+    def rpc(name: str, _params: dict[str, object]) -> MagicMock:
+        rows = [token_row] if name == "load_oauth_refresh_tokens" else [client_row]
+        call = MagicMock()
+        call.execute.return_value = MagicMock(data=rows)
+        return call
+
+    with patch("services.oauth_store._client") as db:
+        db().rpc.side_effect = rpc
+        hydrated_app = build_app()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=hydrated_app), base_url="http://test"
+    ) as c:
+        res = await _refresh(c, RAW_REFRESH, CONF_SECRET)
+
+    assert res.status_code == 200
+    body = res.json()
+    claims = jwt.decode(
+        body["access_token"], SECRET, algorithms=["HS256"], audience="mcp", issuer=BASE
+    )
+    assert claims["sub"] == USER_ID
+    assert claims["exp"] > int(now.timestamp())
+    assert body["refresh_token"] != RAW_REFRESH
+
+
+async def test_expired_refresh_token_in_memory_is_refused(client: httpx.AsyncClient) -> None:
+    _seed_client(CONF_CLIENT_ID, "client_secret_post", CONF_SECRET)
+    oauth_state.refresh_tokens[hash_credential(RAW_REFRESH)] = {
+        "user_id": USER_ID,
+        "email": None,
+        "client_id": CONF_CLIENT_ID,
+        "scope": "mcp",
+        "expires_at": datetime.now(UTC) - timedelta(hours=1),
+        "access_token_issued_at": datetime.now(UTC) - timedelta(days=10),
+        "family_id": hash_credential(RAW_REFRESH),
+    }
+
+    res = await _refresh(client, RAW_REFRESH, CONF_SECRET)
+
+    assert res.status_code == 400
+    assert "access_token" not in res.text
+    assert hash_credential(RAW_REFRESH) not in oauth_state.refresh_tokens
 
 
 # ---------------------------------------------------------------------------

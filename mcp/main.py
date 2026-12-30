@@ -57,7 +57,6 @@ mcp: FastMCP = FastMCP(
 import oauth_state  # noqa: E402
 from oauth import register_routes as _register_oauth_routes  # noqa: E402
 from oauth import store_full_response  # noqa: E402
-from oauth_maintenance import proactive_refresh  # noqa: E402,I001
 from services.oauth_store import load_refresh_tokens, load_registered_clients  # noqa: E402
 
 _register_oauth_routes(mcp)
@@ -435,7 +434,7 @@ def build_app() -> ASGIApp:
     # instance still resolves lazily on first request.
     rate_limit._parse_per_tool_config(settings.mcp_rate_limit_per_tool)
     validate_secret_key()
-    # Hydrate in-memory state from DB before _proactive_refresh() runs (issue #125)
+    # Hydrate in-memory state from DB (issue #125)
     loaded_tokens = _truncate_to_cap(
         load_refresh_tokens(),
         oauth_state.MAX_ENTRIES_PER_DICT,
@@ -452,7 +451,6 @@ def build_app() -> ASGIApp:
     oauth_state.registered_clients.update(
         sorted(loaded_clients.items(), key=lambda kv: kv[1]["created_at"])
     )
-    proactive_refresh()
     http_app = mcp.streamable_http_app()
     http_app.add_exception_handler(oauth_state.StoreFullError, store_full_response)
     return with_user_context(with_rate_limit(http_app))
